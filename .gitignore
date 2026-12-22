@@ -1,6 +1,8 @@
 node_modules/
 /dist/
 /src-tauri/target/
+# Written by `npm run rocket`
+/src-tauri/binaries/
 # Written by the Tauri build
 /src-tauri/gen/
 .DS_Store

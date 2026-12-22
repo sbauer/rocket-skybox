@@ -26,11 +26,15 @@ jobs:
             os: windows-latest
             build: --no-bundle
             artifact: rocket-skybox-windows-x64
-            path: src-tauri/target/release/rocket-skybox.exe
+            rocket: src-tauri/target/release/rocket.exe
+            path: |
+              src-tauri/target/release/rocket-skybox.exe
+              src-tauri/target/release/rocket.exe
           - name: macOS
             os: macos-latest
             build: --bundles app
             artifact: rocket-skybox-macos-arm64
+            rocket: src-tauri/target/release/bundle/macos/Rocket Skybox.app/Contents/MacOS/rocket
             path: Rocket-Skybox.app.tar.gz
           # An AppImage needs at least the glibc of the system it was built on,
           # so this is the oldest one with WebKitGTK 4.1.
@@ -38,6 +42,7 @@ jobs:
             os: ubuntu-22.04
             build: --bundles appimage
             artifact: rocket-skybox-linux-x64
+            rocket: squashfs-root/usr/bin/rocket
             path: src-tauri/target/release/bundle/appimage/*.AppImage
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,6 +52,12 @@ jobs:
         with:
           # The oldest version that package.json allows.
           node-version: 22.22.2
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          # The version that rocket-cli's releases are built with.
+          go-version: 1.27.3
+          # There is no Go code here to take the cache key from.
+          cache: false
       - name: Install Linux packages
         if: runner.os == 'Linux'
         run: |
@@ -64,6 +75,8 @@ jobs:
         run: npm run typecheck
       - name: Test scripts
         run: npm test
+      - name: Build rocket
+        run: npm run rocket
       - name: Check Rust formatting
         working-directory: src-tauri
         run: cargo fmt --check
@@ -75,6 +88,19 @@ jobs:
         run: cargo test --locked
       - name: Build the app
         run: npm run build -- --ci ${{ matrix.build }} -- --locked
+      - name: Unpack the AppImage
+        if: runner.os == 'Linux'
+        run: |
+          chmod +x src-tauri/target/release/bundle/appimage/*.AppImage
+          src-tauri/target/release/bundle/appimage/*.AppImage --appimage-extract > /dev/null
+      - name: Run rocket from the built app
+        shell: bash
+        env:
+          ROCKET: ${{ matrix.rocket }}
+        run: |
+          version=$("$ROCKET" --version)
+          echo "$version"
+          test "$version" = "dev-$(head -c 7 rocket-cli.commit)"
       # Workflow artifacts lose the executable flag, which an .app needs.
       - name: Pack the macOS app
         if: runner.os == 'macOS'

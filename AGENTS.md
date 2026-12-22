@@ -9,9 +9,12 @@ Repository-specific guidelines for working on `rocket-skybox`. The plan and the 
 | `src/` | The window: [Vue](https://vuejs.org) 3 single-file components in TypeScript (`<script setup lang="ts">`). `main.ts` starts it, `App.vue` is the top component. |
 | `src/*.test.ts` | Script tests, next to the file they test, with [Vitest](https://vitest.dev). |
 | `tests/` | Script tests of the app's settings. |
+| `scripts/` | Builds the `rocket` program. |
+| `rocket-cli.commit` | The commit of rocket-cli that `rocket` is built from. |
 | `index.html`, `vite.config.ts` | Entry page and settings of [Vite](https://vite.dev), which builds the window into `dist/` (not committed). |
 | `tsconfig.json` | TypeScript settings, with strict mode on. |
-| `src-tauri/src/` | The app, in Rust. |
+| `src-tauri/src/` | The app, in Rust. `rocket.rs` runs the `rocket` program. |
+| `src-tauri/binaries/` | The built `rocket` program (not committed). |
 | `src-tauri/tauri.conf.json` | Window, content security policy and packaging. |
 | `src-tauri/capabilities/main.json` | What the window may ask the app to do. |
 | `src-tauri/icons/` | Placeholder icon. Made from `icon.svg` with `npx tauri icon`, keeping only the listed sizes. |
@@ -27,6 +30,7 @@ Run these before pushing. CI runs the same ones on all three systems.
 npm ci
 npm run typecheck
 npm test
+npm run rocket
 cd src-tauri
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
@@ -39,6 +43,7 @@ cargo test --locked
 | --- | --- |
 | `npm run dev` | Starts the app, with the window served by Vite. Changes to `src/` show up right away. |
 | `npm run build` | Builds the window, then the app and its packages. `README.md` has the options for each system. |
+| `npm run rocket` | Builds `rocket`, unless the pinned commit is already built. The two commands above do this too, but Cargo alone doesn't, and fails without it. |
 | `npm run typecheck` | Checks the types in components, scripts, tests and settings. Building and testing don't. |
 | `npm test` | Runs the script tests once. `npx vitest` keeps running them. |
 | `npm run ui:build` | Builds only the window. |
@@ -46,6 +51,16 @@ cargo test --locked
 `npm run dev` doesn't apply the content security policy, because Vite serves the page. Check changes to the window in a build too.
 
 Use `npm ci` to install. CI does so with `--engine-strict` on the oldest Node.js version that `package.json` allows. When a dependency needs a newer one, change `package.json`, `README.md` and `ci.yml` together. Commit `package-lock.json` when dependencies change. TypeScript stays on version 6 until `vue-tsc` runs with 7.
+
+## The rocket program
+
+The app contains `rocket` as a Tauri [sidecar](https://v2.tauri.app/develop/sidecar/), built from the commit in `rocket-cli.commit`. In Rust, `rocket::run` starts it. To update it:
+
+1. Pick a commit of rocket-cli's `main` branch, and look at what changed since the pinned one: `https://github.com/sbauer/rocket-cli/compare/<old>...<new>`. Commits outside `main` are refused.
+2. Write its full SHA to `rocket-cli.commit`. If rocket-cli's `scripts/release.sh` builds differently now, change `scripts/rocket.ts` too. If its releases use another Go version, change `ci.yml`, and `README.md` if `go.mod` needs a newer one.
+3. Run `npm run rocket` and the checks above. A test compares the version of the built program with the pin.
+
+`npm run rocket -- <target triple>` builds it for another system. To force a new build, delete `src-tauri/binaries/`.
 
 ## Safety rules
 
