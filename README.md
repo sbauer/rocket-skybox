@@ -2,6 +2,42 @@
 
 A desktop app to watch Rocket League replays in 2D and 3D.
 
-This project is in planning, so there is nothing to install yet. To watch replays today, use [rocket-cli](https://github.com/sbauer/rocket-cli).
+The app is at an early stage: it starts, but can't open replays yet. The [plan](https://github.com/sbauer/rocket-skybox/issues/1) shows what comes next. To watch replays today, use [rocket-cli](https://github.com/sbauer/rocket-cli).
+
+![The app's window, with its name and version](docs/window.png)
+
+## Build it yourself
+
+You need:
+
+- [Rust](https://rustup.rs). It picks the right version from `rust-toolchain.toml`.
+- [Node.js](https://nodejs.org) 22 (from 22.22.2), 24 (from 24.15) or 26 and newer.
+- The [system packages for Tauri](https://v2.tauri.app/start/prerequisites/): the Xcode command line tools on macOS, the C++ Build Tools on Windows, or WebKitGTK 4.1 and a few others on Linux.
+
+Then, in this folder:
+
+```sh
+npm ci
+npm run dev
+```
+
+This starts the app. Changes to the window show up right away, and changes to the Rust code build and start it again. To make the app that others would run:
+
+| System | Command | Result, in `src-tauri/target/release` |
+| --- | --- | --- |
+| Windows | `npm run build -- --no-bundle` | `rocket-skybox.exe` |
+| macOS | `npm run build -- --bundles app` | `bundle/macos/Rocket Skybox.app` |
+| Linux | `npm run build -- --bundles appimage` | `bundle/appimage/*.AppImage` |
+
+## Builds from CI
+
+Each [CI run](https://github.com/sbauer/rocket-skybox/actions/workflows/ci.yml) keeps the app for Windows (x64), macOS (Apple silicon) and Linux (x64) as artifacts, for testing. Downloading them needs a GitHub account.
+
+Runs for pull requests keep artifacts too, and those contain code that may not have been reviewed. The builds are not signed by a registered developer, so nothing in the app itself shows who made it. Before you start one, check on the run's page that it ran for the `main` branch of this repository, and that its commit is the one you expect.
+
+Windows and macOS warn about these builds or refuse to open them. The missing signature is one reason, but the warning doesn't tell you that it is the only one. If you are not sure about a build, make it yourself from a commit you trust, as described above.
+
+- **macOS:** unpack the `.tar.gz` file.
+- **Linux:** make the file executable with `chmod +x`.
 
 Rocket Skybox is unofficial and not affiliated with Psyonix or Epic Games.
