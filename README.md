@@ -12,6 +12,7 @@ You need:
 
 - [Rust](https://rustup.rs). It picks the right version from `rust-toolchain.toml`.
 - [Node.js](https://nodejs.org) 22 (from 22.22.2), 24 (from 24.15) or 26 and newer.
+- [Go](https://go.dev/dl/) 1.24 or newer and [Git](https://git-scm.com). They build the `rocket` program, which reads the replays.
 - The [system packages for Tauri](https://v2.tauri.app/start/prerequisites/): the Xcode command line tools on macOS, the C++ Build Tools on Windows, or WebKitGTK 4.1 and a few others on Linux.
 
 Then, in this folder:
@@ -21,11 +22,11 @@ npm ci
 npm run dev
 ```
 
-This starts the app. Changes to the window show up right away, and changes to the Rust code build and start it again. To make the app that others would run:
+This starts the app. The first time, it also downloads and builds `rocket`, which needs an internet connection. Changes to the window show up right away, and changes to the Rust code build and start it again. To make the app that others would run:
 
 | System | Command | Result, in `src-tauri/target/release` |
 | --- | --- | --- |
-| Windows | `npm run build -- --no-bundle` | `rocket-skybox.exe` |
+| Windows | `npm run build -- --no-bundle` | `rocket-skybox.exe` and `rocket.exe`, which belong in the same folder |
 | macOS | `npm run build -- --bundles app` | `bundle/macos/Rocket Skybox.app` |
 | Linux | `npm run build -- --bundles appimage` | `bundle/appimage/*.AppImage` |
 
@@ -37,6 +38,7 @@ Runs for pull requests keep artifacts too, and those contain code that may not h
 
 Windows and macOS warn about these builds or refuse to open them. The missing signature is one reason, but the warning doesn't tell you that it is the only one. If you are not sure about a build, make it yourself from a commit you trust, as described above.
 
+- **Windows:** unpack the `.zip` file, and keep both programs in the same folder.
 - **macOS:** unpack the `.tar.gz` file.
 - **Linux:** make the file executable with `chmod +x`.
 

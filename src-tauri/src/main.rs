@@ -1,6 +1,8 @@
 // Without this, Windows opens a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod rocket;
+
 fn main() {
     tauri::Builder::default()
         .run(context())
