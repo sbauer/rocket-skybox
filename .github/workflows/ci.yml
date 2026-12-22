@@ -59,6 +59,8 @@ jobs:
           workspaces: src-tauri
       - name: Install npm packages
         run: npm ci
+      - name: Check types
+        run: npm run typecheck
       - name: Test scripts
         run: npm test
       - name: Check Rust formatting
