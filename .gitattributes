@@ -1,0 +1,2 @@
+# Same line endings on every system, so format checks and lock files agree.
+* text=auto eol=lf
