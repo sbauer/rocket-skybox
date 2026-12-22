@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncOptions } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -75,7 +75,7 @@ export function buildRocket(commit: string, triple: string, directory: string): 
     const linkerFlags = `-ldflags=-s -w -buildid= -X ${version}`;
     run("go", ["build", ...flags, linkerFlags, "-o", program, "./cmd/rocket"], {
       cwd: source,
-      env: { ...process.env, ...go, CGO_ENABLED: "0", GOFLAGS: "", GOWORK: "off" },
+      env: { ...go, CGO_ENABLED: "0", GOFLAGS: "", GOWORK: "off" },
     });
     writeFileSync(stamp, commit);
   } finally {
@@ -83,12 +83,30 @@ export function buildRocket(commit: string, triple: string, directory: string): 
   }
 }
 
-function run(program: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): void {
-  const { error, status } = spawnSync(program, args, { ...options, stdio: "inherit" });
+/**
+ * The environment without the variables that tie Git to one repository. Git sets
+ * them for hooks, and they win over the folder that a command runs in.
+ */
+export function environmentOutsideRepository(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const name of start("git", ["rev-parse", "--local-env-vars"], { stdio: "pipe" }).split(/\s+/)) {
+    delete env[name];
+  }
+  return env;
+}
+
+/** Runs a program, with some variables added to the environment. */
+function run(program: string, args: string[], { cwd, env }: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): void {
+  start(program, args, { cwd, env: { ...environmentOutsideRepository(), ...env }, stdio: "inherit" });
+}
+
+function start(program: string, args: string[], options: SpawnSyncOptions): string {
+  const { error, status, stdout } = spawnSync(program, args, { ...options, encoding: "utf8" });
   if (error) {
     throw new Error(`${program} did not start. Is it installed? (${error.message})`, { cause: error });
   }
   if (status !== 0) {
     throw new Error(`${program} ${args[0]} failed`);
   }
+  return stdout ?? "";
 }

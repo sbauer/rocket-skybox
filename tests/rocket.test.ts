@@ -1,11 +1,11 @@
 // @vitest-environment node
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, expect, test } from "vitest";
-import { buildRocket, checkOut, describeTarget, parseCommit } from "../scripts/rocket.ts";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { buildRocket, checkOut, describeTarget, environmentOutsideRepository, parseCommit } from "../scripts/rocket.ts";
 
 const missing = "0123456789abcdef0123456789abcdef01234567";
 
@@ -14,6 +14,7 @@ beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "rocket-test-"));
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
 });
 
@@ -44,12 +45,20 @@ test.each(["", "universal-apple-darwin", "../x86_64-apple-darwin"])("%j is no ta
   expect(() => describeTarget(triple)).toThrow("not supported");
 });
 
-test("only commits of the main branch are checked out", () => {
+test("only commits of the main branch are checked out, even in a Git hook", () => {
+  // Stands in for the repository with the hook. Nothing here may change it.
+  const hooked = join(directory, "hooked");
+  execFileSync("git", ["init", "--quiet", hooked], { env: environmentOutsideRepository() });
+  const settings = readFileSync(join(hooked, ".git", "config"), "utf8");
+  vi.stubEnv("GIT_DIR", join(hooked, ".git"));
+  vi.stubEnv("GIT_INDEX_FILE", join(hooked, ".git", "index"));
+
   const origin = join(directory, "origin");
   mkdirSync(origin);
   const git = (...args: string[]) =>
     execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
       cwd: origin,
+      env: environmentOutsideRepository(),
       encoding: "utf8",
     }).trim();
   const commit = (content: string) => {
@@ -72,6 +81,10 @@ test("only commits of the main branch are checked out", () => {
   for (const [name, sha] of Object.entries({ missing, other })) {
     expect(() => checkOut(sha, join(directory, name), address)).toThrow(`has no commit ${sha}`);
   }
+
+  expect(readFileSync(join(hooked, ".git", "config"), "utf8")).toBe(settings);
+  expect(existsSync(join(hooked, ".git", "index"))).toBe(false);
+  expect(readdirSync(join(hooked, ".git", "refs", "heads"))).toEqual([]);
 });
 
 test("a program is only kept for the commit it was built from", () => {
@@ -83,12 +96,7 @@ test("a program is only kept for the commit it was built from", () => {
   expect(readFileSync(program, "utf8")).toBe("built before");
 
   // Without Git and Go, another commit can't be built.
-  const path = process.env.PATH;
-  process.env.PATH = "";
-  try {
-    expect(() => buildRocket("f".repeat(40), triple, directory)).toThrow("Is it installed?");
-  } finally {
-    process.env.PATH = path;
-  }
+  vi.stubEnv("PATH", "");
+  expect(() => buildRocket("f".repeat(40), triple, directory)).toThrow("Is it installed?");
   expect(existsSync(program)).toBe(false);
 });
