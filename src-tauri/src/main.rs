@@ -14,6 +14,7 @@ fn main() {
 fn set_up<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder
         .plugin(tauri_plugin_dialog::init())
+        .manage(replay::MatchPage::default())
         .register_asynchronous_uri_scheme_protocol(replay::SCHEME, replay::serve_page)
         .invoke_handler(tauri::generate_handler![replay::open_replay])
 }

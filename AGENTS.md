@@ -64,7 +64,7 @@ The app contains `rocket` as a Tauri [sidecar](https://v2.tauri.app/develop/side
 
 ## The match page
 
-`open_replay` shows the file dialog and runs `rocket cast`, which writes the page to `match.html` in the app's cache folder. The app serves that file, unchanged, at its own address: `match://localhost`, or `http://match.localhost` on Windows. The window shows it in a frame with `sandbox="allow-scripts"`, so the page can't reach the window or its storage. Its keys only work while the frame has the focus, so the window gives it the focus.
+`open_replay` shows the file dialog and runs `rocket cast`, which writes the page to `matches/<number>/match.html` in the app's cache folder. Each running copy of the app locks a folder of its own, and later copies use it again. The app serves that file, unchanged, at its own address: `match://localhost`, or `http://match.localhost` on Windows. The window shows it in a frame with `sandbox="allow-scripts"`, so the page can't reach the window or its storage. Its keys only work while the frame has the focus, so the window gives it the focus.
 
 ## Safety rules
 

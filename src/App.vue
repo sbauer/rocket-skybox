@@ -111,6 +111,7 @@ main {
   display: grid;
   min-height: 0;
   flex: 1;
+  grid-template-rows: minmax(0, 1fr);
 }
 
 iframe {
@@ -119,8 +120,11 @@ iframe {
   border: 0;
 }
 
+/* Error messages can be very long. They scroll, and don't cover the button. */
 .message {
+  box-sizing: border-box;
   max-width: 40rem;
+  max-height: 100%;
   padding: 1.5rem;
   overflow: auto;
   overflow-wrap: anywhere;

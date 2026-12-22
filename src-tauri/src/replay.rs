@@ -2,8 +2,10 @@
 
 use std::{
     ffi::OsStr,
-    fs,
+    fs::{self, File, TryLockError},
+    io,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
 use tauri::{
@@ -19,6 +21,18 @@ use crate::rocket;
 /// The match page has its own address, `match://localhost` or, on Windows,
 /// `http://match.localhost`. The content security policy allows only that in a frame.
 pub const SCHEME: &str = "match";
+
+/// The match page of this running copy of the app. Claimed when it is first needed.
+#[derive(Default)]
+pub struct MatchPage(Mutex<Option<Claim>>);
+
+/// A numbered folder in the cache that only one running copy of the app uses.
+struct Claim {
+    page: PathBuf,
+    /// The system unlocks it when the app ends, even after a crash, so that a
+    /// later copy uses the folder again.
+    _lock: File,
+}
 
 /// Asks for a replay file and makes its match page, which replaces the one before.
 ///
@@ -63,17 +77,46 @@ pub fn serve_page<R: Runtime>(
     _request: Request<Vec<u8>>,
     responder: UriSchemeResponder,
 ) {
-    let path = page_path(context.app_handle());
+    let app = context.app_handle().clone();
     spawn_blocking(move || {
-        let page = path.and_then(|path| fs::read(path).map_err(|error| error.to_string()));
+        let page =
+            page_path(&app).and_then(|path| fs::read(path).map_err(|error| error.to_string()));
         responder.respond(response(page));
     });
 }
 
 fn page_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
-    match app.path().app_cache_dir() {
-        Ok(folder) => Ok(folder.join("match.html")),
-        Err(error) => Err(format!("The cache folder was not found: {error}")),
+    let state = app.state::<MatchPage>();
+    let mut claim = state.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(claim) = &*claim {
+        return Ok(claim.page.clone());
+    }
+    let cache = app
+        .path()
+        .app_cache_dir()
+        .map_err(|error| format!("The cache folder was not found: {error}"))?;
+    let new = claim_page(&cache.join("matches"))
+        .map_err(|error| format!("The cache folder could not be used: {error}"))?;
+    Ok(claim.insert(new).page.clone())
+}
+
+/// Claims the first folder that no other running copy uses. So there are never
+/// more folders than copies that ran at the same time.
+fn claim_page(folder: &Path) -> io::Result<Claim> {
+    let mut number = 1;
+    loop {
+        let folder = folder.join(number.to_string());
+        fs::create_dir_all(&folder)?;
+        // Not the page itself, because `rocket` replaces that file.
+        let lock = File::create(folder.join("lock"))?;
+        match lock.try_lock() {
+            Ok(()) => {
+                let page = folder.join("match.html");
+                return Ok(Claim { page, _lock: lock });
+            }
+            Err(TryLockError::WouldBlock) => number += 1,
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
     }
 }
 
@@ -130,6 +173,43 @@ mod tests {
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
         folder
+    }
+
+    #[test]
+    fn running_copies_have_their_own_page() {
+        let folder = folder("copies");
+        let first = claim_page(&folder).unwrap();
+        let second = claim_page(&folder).unwrap();
+        fs::write(&first.page, "first").unwrap();
+        fs::write(&second.page, "second").unwrap();
+        assert_eq!(fs::read(&first.page).unwrap(), b"first");
+        assert_eq!(fs::read(&second.page).unwrap(), b"second");
+        drop((first, second));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn folders_of_closed_copies_are_used_again() {
+        let folder = folder("reuse");
+        let first = claim_page(&folder).unwrap();
+        let second = claim_page(&folder).unwrap();
+        let page = first.page.clone();
+        drop(first);
+        for _ in 0..5 {
+            assert_eq!(claim_page(&folder).unwrap().page, page);
+        }
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+        drop(second);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn unusable_cache_folder_is_an_error() {
+        let folder = folder("unusable");
+        let file = folder.join("matches");
+        fs::write(&file, "").unwrap();
+        assert!(claim_page(&file).is_err());
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
