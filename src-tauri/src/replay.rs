@@ -2,14 +2,15 @@
 
 use std::{
     ffi::OsStr,
-    fs::{self, File, TryLockError},
-    io,
-    path::{Path, PathBuf},
+    fs, io,
+    path::Path,
+    process,
     sync::{Mutex, PoisonError},
+    time::{Duration, SystemTime},
 };
 
 use tauri::{
-    AppHandle, Manager, Runtime, UriSchemeContext, UriSchemeResponder, WebviewWindow,
+    Manager, Runtime, UriSchemeContext, WebviewWindow,
     async_runtime::spawn_blocking,
     http::{Request, Response, StatusCode, header},
     ipc::Channel,
@@ -22,17 +23,14 @@ use crate::rocket;
 /// `http://match.localhost`. The content security policy allows only that in a frame.
 pub const SCHEME: &str = "match";
 
-/// The match page of this running copy of the app. Claimed when it is first needed.
+/// The page of the open match. It is kept in memory, so that nothing outside of
+/// this running copy of the app can change it.
 #[derive(Default)]
-pub struct MatchPage(Mutex<Option<Claim>>);
+pub struct MatchPage(Mutex<Option<Vec<u8>>>);
 
-/// A numbered folder in the cache that only one running copy of the app uses.
-struct Claim {
-    page: PathBuf,
-    /// The system unlocks it when the app ends, even after a crash, so that a
-    /// later copy uses the folder again.
-    _lock: File,
-}
+/// Only an app that ends while `rocket` runs leaves a folder behind. After this
+/// time, `rocket` is surely done with it.
+const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Asks for a replay file and makes its match page, which replaces the one before.
 ///
@@ -64,7 +62,13 @@ pub async fn open_replay<R: Runtime>(
         loading
             .send(name.clone())
             .map_err(|error| error.to_string())?;
-        write_page(&replay, &page_path(window.app_handle())?)?;
+        let cache = window
+            .path()
+            .app_cache_dir()
+            .map_err(|error| format!("The cache folder was not found: {error}"))?;
+        let page = make_page(&replay, &cache.join("matches"))?;
+        let state = window.state::<MatchPage>();
+        *state.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(page);
         Ok(Some(name))
     })
     .await
@@ -75,76 +79,71 @@ pub async fn open_replay<R: Runtime>(
 pub fn serve_page<R: Runtime>(
     context: UriSchemeContext<R>,
     _request: Request<Vec<u8>>,
-    responder: UriSchemeResponder,
-) {
-    let app = context.app_handle().clone();
-    spawn_blocking(move || {
-        let page =
-            page_path(&app).and_then(|path| fs::read(path).map_err(|error| error.to_string()));
-        responder.respond(response(page));
-    });
+) -> Response<Vec<u8>> {
+    let state = context.app_handle().state::<MatchPage>();
+    let page = state.0.lock().unwrap_or_else(PoisonError::into_inner);
+    response(page.clone())
 }
 
-fn page_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
-    let state = app.state::<MatchPage>();
-    let mut claim = state.0.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(claim) = &*claim {
-        return Ok(claim.page.clone());
-    }
-    let cache = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| format!("The cache folder was not found: {error}"))?;
-    let new = claim_page(&cache.join("matches"))
-        .map_err(|error| format!("The cache folder could not be used: {error}"))?;
-    Ok(claim.insert(new).page.clone())
-}
-
-/// Claims the first folder that no other running copy uses. So there are never
-/// more folders than copies that ran at the same time.
-fn claim_page(folder: &Path) -> io::Result<Claim> {
-    let mut number = 1;
-    loop {
-        let folder = folder.join(number.to_string());
-        fs::create_dir_all(&folder)?;
-        // Not the page itself, because `rocket` replaces that file.
-        let lock = File::create(folder.join("lock"))?;
-        match lock.try_lock() {
-            Ok(()) => {
-                let page = folder.join("match.html");
-                return Ok(Claim { page, _lock: lock });
-            }
-            Err(TryLockError::WouldBlock) => number += 1,
-            Err(TryLockError::Error(error)) => return Err(error),
-        }
-    }
-}
-
-fn write_page(replay: &Path, page: &Path) -> Result<(), String> {
+/// Returns the match page of a replay. `rocket` writes it to a file in `folder`.
+fn make_page(replay: &Path, folder: &Path) -> Result<Vec<u8>, String> {
     // `rocket` would take other values for an option or a match in its own library.
     if !replay.is_absolute() {
         return Err("The replay has no full path".into());
     }
-    page.parent()
-        .map_or(Ok(()), fs::create_dir_all)
-        .map_err(|error| format!("The cache folder could not be made: {error}"))?;
-    let args = [
-        OsStr::new("cast"),
-        OsStr::new("-o"),
-        page.as_os_str(),
-        replay.as_os_str(),
-    ];
-    rocket::run(args).map_err(|error| error.to_string())?;
-    Ok(())
+    remove_leftovers(folder, LEFTOVER_AGE);
+    through_file(folder, |page| {
+        let args = [
+            OsStr::new("cast"),
+            OsStr::new("-o"),
+            page.as_os_str(),
+            replay.as_os_str(),
+        ];
+        rocket::run(args).map_err(|error| error.to_string())?;
+        Ok(())
+    })
 }
 
-fn response(page: Result<Vec<u8>, String>) -> Response<Vec<u8>> {
+/// Returns what `write` puts into a file. The file is in a folder of its own,
+/// which nothing else uses, now or later, and which is removed afterwards.
+fn through_file(
+    folder: &Path,
+    write: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Vec<u8>, String> {
+    let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+    let own = folder.join(format!("{}-{}", process::id(), now.as_nanos()));
+    fs::create_dir_all(folder)
+        // This fails if it exists.
+        .and_then(|()| fs::create_dir(&own))
+        .map_err(|error| format!("The cache folder could not be used: {error}"))?;
+    let file = own.join("match.html");
+    let content = write(&file).and_then(|()| {
+        fs::read(&file).map_err(|error| format!("The match page could not be read: {error}"))
+    });
+    // If this fails, a later replay removes it.
+    let _ = fs::remove_dir_all(&own);
+    content
+}
+
+/// Removes what is older than `age`. Leftovers are no reason not to show a match,
+/// so errors are ignored.
+fn remove_leftovers(folder: &Path, age: Duration) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let modified = entry.metadata().and_then(|metadata| metadata.modified());
+        let elapsed = modified.and_then(|time| time.elapsed().map_err(io::Error::other));
+        if elapsed.is_ok_and(|elapsed| elapsed >= age) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn response(page: Option<Vec<u8>>) -> Response<Vec<u8>> {
     let (status, content_type, body) = match page {
-        Ok(page) => (StatusCode::OK, "text/html; charset=utf-8", page),
-        Err(error) => (
+        Some(page) => (StatusCode::OK, "text/html; charset=utf-8", page),
+        None => (
             StatusCode::NOT_FOUND,
             "text/plain; charset=utf-8",
-            format!("The match page could not be read: {error}").into_bytes(),
+            b"No match is open".to_vec(),
         ),
     };
     let mut response = Response::new(body);
@@ -167,7 +166,7 @@ mod tests {
     use super::*;
 
     /// An empty folder for a test, with a name that a shell or a URL would change.
-    fn folder(test: &str) -> PathBuf {
+    fn folder(test: &str) -> std::path::PathBuf {
         let name = format!("skybox {test} é 日本 & 'x' %20 {}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         let _ = fs::remove_dir_all(&folder);
@@ -175,31 +174,63 @@ mod tests {
         folder
     }
 
+    fn is_empty(folder: &Path) -> bool {
+        fs::read_dir(folder).unwrap().next().is_none()
+    }
+
     #[test]
-    fn running_copies_have_their_own_page() {
-        let folder = folder("copies");
-        let first = claim_page(&folder).unwrap();
-        let second = claim_page(&folder).unwrap();
-        fs::write(&first.page, "first").unwrap();
-        fs::write(&second.page, "second").unwrap();
-        assert_eq!(fs::read(&first.page).unwrap(), b"first");
-        assert_eq!(fs::read(&second.page).unwrap(), b"second");
-        drop((first, second));
+    fn pages_made_at_the_same_time_stay_apart() {
+        let folder = folder("apart");
+        let mut late = None;
+        let first = through_file(&folder, |first| {
+            fs::write(first, "first").unwrap();
+            let second = through_file(&folder, |second| {
+                late = Some(second.to_owned());
+                fs::write(second, "second").map_err(|error| error.to_string())
+            });
+            assert_eq!(second.unwrap(), b"second");
+            // A `rocket` that is still running after its app ended can't reach this one.
+            let late = late.as_ref().unwrap();
+            fs::create_dir_all(late.parent().unwrap()).unwrap();
+            fs::write(late, "late").map_err(|error| error.to_string())
+        });
+        assert_eq!(first.unwrap(), b"first");
         fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
-    fn folders_of_closed_copies_are_used_again() {
-        let folder = folder("reuse");
-        let first = claim_page(&folder).unwrap();
-        let second = claim_page(&folder).unwrap();
-        let page = first.page.clone();
-        drop(first);
-        for _ in 0..5 {
-            assert_eq!(claim_page(&folder).unwrap().page, page);
-        }
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
-        drop(second);
+    fn files_are_removed_after_success_and_failure() {
+        let folder = folder("removed").join("new");
+        let page = through_file(&folder, |file| {
+            fs::write(file, "page").map_err(|error| error.to_string())
+        });
+        assert_eq!(page.unwrap(), b"page");
+        assert!(is_empty(&folder));
+
+        let error = through_file(&folder, |file| {
+            fs::write(file, "half a page").unwrap();
+            Err("failed".into())
+        });
+        assert_eq!(error.unwrap_err(), "failed");
+        assert!(is_empty(&folder));
+
+        let error = through_file(&folder, |_| Ok(())).unwrap_err();
+        assert!(error.contains("could not be read"), "{error}");
+        assert!(is_empty(&folder));
+        fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn only_old_leftovers_are_removed() {
+        let folder = folder("leftovers");
+        remove_leftovers(&folder.join("none"), Duration::ZERO);
+        let leftover = folder.join("1-2");
+        fs::create_dir(&leftover).unwrap();
+        fs::write(leftover.join("match.html"), "page").unwrap();
+        remove_leftovers(&folder, LEFTOVER_AGE);
+        assert!(leftover.join("match.html").exists());
+        remove_leftovers(&folder, Duration::ZERO);
+        assert!(is_empty(&folder));
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -208,51 +239,43 @@ mod tests {
         let folder = folder("unusable");
         let file = folder.join("matches");
         fs::write(&file, "").unwrap();
-        assert!(claim_page(&file).is_err());
+        let error = make_page(&folder.join("a.replay"), &file).unwrap_err();
+        assert!(error.contains("cache folder could not be used"), "{error}");
         fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
-    fn damaged_replay_is_an_error_and_keeps_the_last_page() {
+    fn damaged_and_missing_replays_are_errors() {
         let folder = folder("damaged");
         let replay = folder.join("kaputt ü.replay");
         fs::write(&replay, "not a replay").unwrap();
-        let page = folder.join("match.html");
-        fs::write(&page, "last match").unwrap();
+        let cache = folder.join("cache");
 
-        let error = write_page(&replay, &page).unwrap_err();
+        let error = make_page(&replay, &cache).unwrap_err();
         // The message is about this file, so the path reached `rocket` as it is.
         assert!(error.contains("kaputt ü.replay"), "{error}");
         assert!(error.contains("header data"), "{error}");
-        assert_eq!(fs::read(&page).unwrap(), b"last match");
-        fs::remove_dir_all(folder).unwrap();
-    }
+        assert_eq!(fs::read(&replay).unwrap(), b"not a replay");
 
-    #[test]
-    fn missing_replay_is_an_error_and_the_cache_folder_is_made() {
-        let folder = folder("missing");
-        let page = folder.join("new").join("cache").join("match.html");
-        let error = write_page(&folder.join("gone.replay"), &page).unwrap_err();
+        let error = make_page(&folder.join("gone.replay"), &cache).unwrap_err();
         assert!(error.contains("gone.replay"), "{error}");
-        assert!(page.parent().unwrap().is_dir());
-        assert!(!page.exists());
+        assert!(is_empty(&cache));
         fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
     fn only_full_paths_are_given_to_rocket() {
-        let folder = folder("relative");
         for replay in ["latest", "1", "--help", "a/b.replay", ""] {
-            let error = write_page(Path::new(replay), &folder.join("match.html")).unwrap_err();
+            // The folder is not used, because the path is checked first.
+            let error = make_page(Path::new(replay), Path::new("unused")).unwrap_err();
             assert_eq!(error, "The replay has no full path", "{replay}");
         }
-        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
     fn page_is_sent_unchanged_and_never_cached() {
         let page = b"<script>1</script>\xff".to_vec();
-        let response = response(Ok(page.clone()));
+        let response = response(Some(page.clone()));
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.headers()["content-type"],
@@ -263,14 +286,13 @@ mod tests {
     }
 
     #[test]
-    fn missing_page_is_explained_as_text() {
-        let response = response(Err("<b>gone</b>".into()));
+    fn without_a_match_there_is_no_page() {
+        let response = response(None);
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             response.headers()["content-type"],
             "text/plain; charset=utf-8"
         );
-        let body = String::from_utf8(response.into_body()).unwrap();
-        assert_eq!(body, "The match page could not be read: <b>gone</b>");
+        assert_eq!(response.body(), b"No match is open");
     }
 }
