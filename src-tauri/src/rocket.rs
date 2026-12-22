@@ -1,8 +1,4 @@
 //! Runs the bundled `rocket` program, which does all the work with replays.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "opening a replay will be the first use")
-)]
 
 use std::{
     env,

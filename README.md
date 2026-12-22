@@ -2,9 +2,11 @@
 
 A desktop app to watch Rocket League replays in 2D and 3D.
 
-The app is at an early stage: it starts, but can't open replays yet. The [plan](https://github.com/sbauer/rocket-skybox/issues/1) shows what comes next. To watch replays today, use [rocket-cli](https://github.com/sbauer/rocket-cli).
+Choose **Open replay...** and pick a `.replay` file. The match starts right away. Press `V` or the **3D** button to switch between 2D and 3D, the space bar to pause, and the arrow keys to go back or forward 5 seconds. Hold the pointer over a control to see its key.
 
-![The app's window, with its name and version](docs/window.png)
+The app is at an early stage. The [plan](https://github.com/sbauer/rocket-skybox/issues/1) shows what comes next.
+
+![A match in 3D in the app's window](docs/window.png)
 
 ## Build it yourself
 

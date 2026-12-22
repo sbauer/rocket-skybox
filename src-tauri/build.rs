@@ -1,3 +1,8 @@
+use tauri_build::{AppManifest, Attributes};
+
 fn main() {
-    tauri_build::build();
+    // Without this list, the window could use every command without a permission.
+    let commands = AppManifest::new().commands(&["open_replay"]);
+    tauri_build::try_build(Attributes::new().app_manifest(commands))
+        .expect("the Tauri build failed");
 }

@@ -15,6 +15,9 @@ test("the content security policy has no remote or unsafe sources", () => {
   expect(policy.get("default-src")).toEqual(["'none'"]);
   // ipc: and http://ipc.localhost are how the window reaches the app itself.
   const local = ["'none'", "'self'", "ipc:", "http://ipc.localhost"];
+  // Only frames may show the match page, which has its own address.
+  expect(policy.get("frame-src")).toEqual(["match:", "http://match.localhost"]);
+  policy.delete("frame-src");
   for (const [name, sources] of policy) {
     for (const source of sources) {
       expect(local, `${name} allows ${source}`).toContain(source);
@@ -26,5 +29,8 @@ test("the window has only the permissions the app uses", () => {
   expect(security.capabilities).toEqual(["main"]);
   expect(capability).not.toHaveProperty("remote");
   expect(capability.windows).toEqual(["main"]);
-  expect(capability.permissions).toEqual(["core:app:allow-version"]);
+  expect(capability.permissions).toEqual([
+    "core:app:allow-version",
+    "allow-open-replay",
+  ]);
 });
