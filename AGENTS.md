@@ -45,7 +45,7 @@ cargo test --locked
 
 `npm run dev` doesn't apply the content security policy, because Vite serves the page. Check changes to the window in a build too.
 
-Use `npm ci` to install. Commit `package-lock.json` when dependencies change. TypeScript stays on version 6 until `vue-tsc` runs with 7.
+Use `npm ci` to install. CI does so with `--engine-strict` on the oldest Node.js version that `package.json` allows. When a dependency needs a newer one, change `package.json`, `README.md` and `ci.yml` together. Commit `package-lock.json` when dependencies change. TypeScript stays on version 6 until `vue-tsc` runs with 7.
 
 ## Safety rules
 
