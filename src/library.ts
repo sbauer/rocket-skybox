@@ -67,16 +67,19 @@ export interface UnreadableReplay extends ReplayFile {
 export interface LibraryError {
   /**
    * With `folder`, no folder was found, or several, or the folder can't be read.
-   * Show the message and offer `chooseReplayFolder`. With `other`, that doesn't help.
+   * Show the message and offer `chooseReplayFolder`. With `outdated`, `listReplays`
+   * was called again before this list was done. Ignore it: only the last call counts.
+   * With `other`, choosing a folder doesn't help.
    */
-  kind: "folder" | "other";
+  kind: "folder" | "outdated" | "other";
   message: string;
 }
 
 /**
  * Lists the chosen folder or, if none was chosen yet, the one that `rocket` finds.
  * This is the current list from then on. It can take seconds for hundreds of
- * replays. Throws a `LibraryError`, and then the current list is empty.
+ * replays, but a new call doesn't wait for the one before. Throws a `LibraryError`,
+ * and then the current list is empty, unless the error is `outdated`.
  */
 export function listReplays(): Promise<Library> {
   return invoke<Library>("list_replays");

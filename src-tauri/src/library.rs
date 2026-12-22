@@ -7,7 +7,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process,
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError},
     time::SystemTime,
 };
 
@@ -22,12 +22,15 @@ const SCHEMA_VERSION: u64 = 1;
 
 /// What the app knows about the library while it runs.
 #[derive(Default)]
-pub struct Library {
+pub struct Library(Mutex<Listed>);
+
+#[derive(Default)]
+struct Listed {
     /// The paths in the current list. Only these can be opened without the file dialog.
-    listed: Mutex<Vec<String>>,
-    /// Held while a list is made. So the last one to start is also the last one to end,
-    /// and a list of the folder before can't replace the one of a new folder.
-    listing: Mutex<()>,
+    paths: Vec<String>,
+    /// How many lists were started. Only the last one may become the current list, so
+    /// that a slow list of the folder before can't replace the one of a new folder.
+    started: u64,
 }
 
 /// The app's settings, in a file in its configuration folder.
@@ -81,6 +84,8 @@ pub struct ListError {
 enum ErrorKind {
     /// There is no folder, or several, or it can't be read. Choosing one can help.
     Folder,
+    /// A later list was started, and only that one counts.
+    Outdated,
     /// Choosing a folder doesn't help.
     Other,
 }
@@ -162,12 +167,23 @@ pub async fn open_listed_replay<R: Runtime>(
 }
 
 impl Library {
+    fn listed(&self) -> MutexGuard<'_, Listed> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn list(
         &self,
         settings: &Path,
         rocket: impl FnOnce(&[&OsStr]) -> Result<Vec<u8>, rocket::Error>,
     ) -> Result<Replays, ListError> {
-        let _listing = self.listing.lock().unwrap_or_else(PoisonError::into_inner);
+        // Before the settings are read, so that the last list has the last folder.
+        let number = {
+            let mut listed = self.listed();
+            listed.started += 1;
+            listed.started
+        };
+        // Nothing is locked now. `rocket` can hang, for example on a network drive, and
+        // the list of another folder must not wait for it.
         let result = remembered(settings).and_then(|folder| {
             let mut args = ["replays", "list", "--format", "json"]
                 .map(OsStr::new)
@@ -177,18 +193,24 @@ impl Library {
             }
             parse(&rocket(&args)?)
         });
+        let mut listed = self.listed();
+        if listed.started != number {
+            return Err(ListError {
+                kind: ErrorKind::Outdated,
+                message: "A newer list was started".into(),
+            });
+        }
         // Without a list, there is nothing to open.
         let replays = result.iter().flat_map(|result| &result.replays);
-        let paths = replays.map(|replay| replay.path.clone()).collect();
-        *self.listed.lock().unwrap_or_else(PoisonError::into_inner) = paths;
+        listed.paths = replays.map(|replay| replay.path.clone()).collect();
         result
     }
 
     /// Returns the path from the current list that is the same as this one, if it
     /// surely belongs to the listed file.
     fn find(&self, path: &str) -> Result<String, String> {
-        let listed = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
-        let found = listed.iter().find(|listed| *listed == path);
+        let listed = self.listed();
+        let found = listed.paths.iter().find(|listed| *listed == path);
         let found = found.ok_or("This replay is not in the current list")?;
         // `rocket` writes this character for what is not Unicode in a path. The path can
         // then be the one of another file, in the list or in another folder.
@@ -287,11 +309,7 @@ fn write_beside(file: &Path, content: &[u8]) -> io::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::atomic::{AtomicBool, Ordering},
-        thread,
-        time::Duration,
-    };
+    use std::{sync::mpsc, thread, time::Duration};
 
     use super::*;
     use crate::test_folder;
@@ -408,25 +426,26 @@ mod tests {
     }
 
     #[test]
-    fn last_list_to_start_is_the_current_one() {
+    fn stuck_list_does_not_hold_up_a_new_one() {
         let (library, none) = (Library::default(), Path::new("no-settings"));
-        let first_is_done = AtomicBool::new(false);
+        let old = READABLE.replace("/d/a.replay", "/d/old.replay");
+        let (done, is_done) = mpsc::channel();
         thread::scope(|scope| {
-            let first = library.list(none, |_| {
-                scope.spawn(|| {
-                    library.list(none, |_| {
-                        assert!(first_is_done.load(Ordering::SeqCst));
-                        Ok(json(1, READABLE))
-                    })
+            let library = &library;
+            let error = library.list(none, |_| {
+                // This one is still running while the next one starts and ends.
+                scope.spawn(move || {
+                    let new = library.list(none, |_| Ok(json(1, READABLE)));
+                    done.send(new.is_ok()).unwrap();
                 });
-                // Enough for the second one to get ahead, if it could.
-                thread::sleep(Duration::from_millis(100));
-                first_is_done.store(true, Ordering::SeqCst);
-                Ok(json(1, ""))
+                assert_eq!(is_done.recv_timeout(Duration::from_secs(10)), Ok(true));
+                Ok(json(1, &old))
             });
-            assert!(first.unwrap().replays.is_empty());
+            assert_eq!(error.unwrap_err().kind, ErrorKind::Outdated);
         });
+        // The late result didn't replace the new list.
         assert!(library.find("/d/a.replay").is_ok());
+        assert!(library.find("/d/old.replay").is_err());
     }
 
     #[test]
