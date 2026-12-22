@@ -17,9 +17,13 @@ export interface Library {
 export type LibraryReplay = ReadableReplay | UnreadableReplay;
 
 interface ReplayFile {
-  /** Counts from 1. It can change with every list, so use `path` to tell replays apart. */
+  /** Counts from 1, and is unique in this list. It can change with every list. */
   position: number;
-  /** The full path, which `openListedReplay` takes. */
+  /**
+   * The full path, which `openListedReplay` takes. It stays the same in every list.
+   * Characters that are not Unicode are U+FFFD in it, so in rare cases two replays
+   * have the same path.
+   */
   path: string;
   /** The file's name, with `.replay`. */
   file: string;
@@ -89,8 +93,9 @@ export function chooseReplayFolder(): Promise<boolean> {
 
 /**
  * Makes the match page of a replay, given its `path` in the current list. The app
- * refuses any other path. As with `open_replay`, the page is then at the match
- * address and replaces the one before, so don't open two at the same time.
+ * refuses any other path, and one with U+FFFD, because that can be another file's.
+ * As with `open_replay`, the page is then at the match address and replaces the
+ * one before, so don't open two at the same time.
  * Throws a string.
  */
 export function openListedReplay(path: string): Promise<void> {

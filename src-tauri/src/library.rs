@@ -3,9 +3,12 @@
 
 use std::{
     ffi::OsStr,
-    fs, io,
+    fs::{self, File},
+    io::{self, Write},
     path::{Path, PathBuf},
+    process,
     sync::{Mutex, PoisonError},
+    time::SystemTime,
 };
 
 use serde::{Deserialize, Serialize};
@@ -181,13 +184,21 @@ impl Library {
         result
     }
 
-    /// Returns the path from the current list that is the same as this one.
+    /// Returns the path from the current list that is the same as this one, if it
+    /// surely belongs to the listed file.
     fn find(&self, path: &str) -> Result<String, String> {
         let listed = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
         let found = listed.iter().find(|listed| *listed == path);
-        found
-            .cloned()
-            .ok_or_else(|| "This replay is not in the current list".into())
+        let found = found.ok_or("This replay is not in the current list")?;
+        // `rocket` writes this character for what is not Unicode in a path. The path can
+        // then be the one of another file, in the list or in another folder.
+        if found.contains(char::REPLACEMENT_CHARACTER) {
+            return Err(
+                "The path of this replay has unreadable characters. Pick the file in the file dialog instead"
+                    .into(),
+            );
+        }
+        Ok(found.clone())
     }
 }
 
@@ -240,12 +251,38 @@ fn remember(settings: &Path, replay_folder: PathBuf) -> Result<(), String> {
     // but its list would have paths that don't open.
     let json = serde_json::to_vec(&Settings { replay_folder })
         .map_err(|error| format!("This folder can't be used: {error}"))?;
-    // Renaming replaces the file at once, so it is never half written.
-    let new = settings.with_extension("new");
     fs::create_dir_all(settings.parent().unwrap_or(settings))
-        .and_then(|()| fs::write(&new, json))
-        .and_then(|()| fs::rename(&new, settings))
+        .and_then(|()| write_beside(settings, &json))
+        .and_then(|new| {
+            // Renaming replaces the file at once, so it is never half written.
+            fs::rename(&new, settings).inspect_err(|_| {
+                let _ = fs::remove_file(&new);
+            })
+        })
         .map_err(|error| format!("The folder could not be remembered: {error}"))
+}
+
+/// Writes a new file next to `file` and returns its path. Nothing else writes to it,
+/// not even another running copy of the app that saves at the same time.
+fn write_beside(file: &Path, content: &[u8]) -> io::Result<PathBuf> {
+    loop {
+        let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+        let new = file.with_extension(format!("{}-{}.new", process::id(), now.as_nanos()));
+        match File::create_new(&new) {
+            Ok(mut created) => {
+                let written = created.write_all(content);
+                drop(created);
+                if let Err(error) = written {
+                    let _ = fs::remove_file(&new);
+                    return Err(error);
+                }
+                return Ok(new);
+            }
+            // The time is another one now.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -325,6 +362,49 @@ mod tests {
         }
         library.list(none, |_| Ok(json(1, ""))).unwrap();
         assert!(library.find("/d/a.replay").is_err());
+    }
+
+    #[test]
+    fn paths_with_replaced_characters_are_not_opened() {
+        let library = Library::default();
+        for path in ["/d/game\u{fffd}.replay", "/d\u{fffd}/a.replay"] {
+            let replay = READABLE.replace("/d/a.replay", path);
+            let list = || Ok(json(1, &replay));
+            library.list(Path::new("no-settings"), |_| list()).unwrap();
+            let error = library.find(path).unwrap_err();
+            assert!(error.contains("unreadable characters"), "{error}");
+        }
+    }
+
+    // Other systems don't allow the first name.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn files_with_the_same_listed_path_are_not_opened() {
+        use std::os::unix::ffi::OsStrExt;
+        let folder = test_folder("same path");
+        let settings = folder.join("settings.json");
+        for name in [&b"game\xff.replay"[..], "game\u{fffd}.replay".as_bytes()] {
+            fs::write(folder.join(OsStr::from_bytes(name)), "not a replay").unwrap();
+        }
+        fs::write(folder.join("other.replay"), "not a replay").unwrap();
+        remember(&settings, folder.clone()).unwrap();
+        let library = Library::default();
+        let replays = list(&library, &settings).unwrap().replays;
+        assert_eq!(replays.len(), 3);
+        let same = folder.join("game\u{fffd}.replay");
+        let same = same.to_str().unwrap();
+        assert_eq!(
+            replays.iter().filter(|replay| replay.path == same).count(),
+            2
+        );
+        assert!(library.find(same).is_err());
+        // The others still open.
+        assert!(
+            library
+                .find(folder.join("other.replay").to_str().unwrap())
+                .is_ok()
+        );
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
@@ -509,6 +589,35 @@ mod tests {
         }
         remember(&settings, folder.clone()).unwrap();
         assert_eq!(remembered(&settings).unwrap(), Some(folder.clone()));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn saves_at_the_same_time_stay_apart() {
+        let folder = test_folder("saves");
+        let settings = folder.join("settings.json");
+        // Both are written before either is in place, as two copies of the app could do.
+        let first = write_beside(&settings, b"the longer first one").unwrap();
+        let second = write_beside(&settings, b"second").unwrap();
+        assert_ne!(first, second);
+        fs::rename(&first, &settings).unwrap();
+        assert_eq!(fs::read(&settings).unwrap(), b"the longer first one");
+        fs::rename(&second, &settings).unwrap();
+        assert_eq!(fs::read(&settings).unwrap(), b"second");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn failed_save_leaves_no_file() {
+        let folder = test_folder("failed save");
+        // A folder in its place can't be replaced by a file.
+        let settings = folder.join("settings.json");
+        fs::create_dir(&settings).unwrap();
+        let error = remember(&settings, folder.clone()).unwrap_err();
+        assert!(error.contains("could not be remembered"), "{error}");
+        let left = fs::read_dir(&folder).unwrap();
+        let left: Vec<_> = left.map(|entry| entry.unwrap().path()).collect();
+        assert_eq!(left, [settings]);
         fs::remove_dir_all(folder).unwrap();
     }
 
