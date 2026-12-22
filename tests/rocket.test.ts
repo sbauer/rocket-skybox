@@ -45,7 +45,8 @@ test.each(["", "universal-apple-darwin", "../x86_64-apple-darwin"])("%j is no ta
   expect(() => describeTarget(triple)).toThrow("not supported");
 });
 
-test("only commits of the main branch are checked out, even in a Git hook", () => {
+// Runs many Git commands, which can take longer than the usual 5 seconds on Windows.
+test("only commits of the main branch are checked out, even in a Git hook", { timeout: 30_000 }, () => {
   // Stands in for the repository with the hook. Nothing here may change it.
   const hooked = join(directory, "hooked");
   execFileSync("git", ["init", "--quiet", hooked], { env: environmentOutsideRepository() });
