@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -70,6 +70,8 @@ test("only commits of the main branch are checked out, even in a Git hook", () =
   git("init", "--quiet", "--initial-branch=main");
   git("config", "core.autocrlf", "false");
   const pinned = commit("pinned\n");
+  git("-c", "tag.gpgsign=false", "tag", "--annotate", "--message", "Release", "v1");
+  const tag = git("rev-parse", "v1");
   commit("newer\n");
   git("checkout", "--quiet", "-b", "other");
   const other = commit("other\n");
@@ -81,10 +83,11 @@ test("only commits of the main branch are checked out, even in a Git hook", () =
   for (const [name, sha] of Object.entries({ missing, other })) {
     expect(() => checkOut(sha, join(directory, name), address)).toThrow(`has no commit ${sha}`);
   }
+  expect(() => checkOut(tag, join(directory, "tag"), address)).toThrow(`points to ${pinned}`);
 
   expect(readFileSync(join(hooked, ".git", "config"), "utf8")).toBe(settings);
   expect(existsSync(join(hooked, ".git", "index"))).toBe(false);
-  expect(readdirSync(join(hooked, ".git", "refs", "heads"))).toEqual([]);
+  expect(git("--git-dir", join(hooked, ".git"), "for-each-ref")).toBe("");
 });
 
 test("a program is only kept for the commit it was built from", () => {

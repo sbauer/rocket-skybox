@@ -47,6 +47,12 @@ export function checkOut(commit: string, directory: string, from = repository): 
   } catch (error) {
     throw new Error(`the main branch of ${from} has no commit ${commit}`, { cause: error });
   }
+  // Git also takes the ID of a tag, and then checks out the commit it points to.
+  const env = environmentOutsideRepository();
+  const head = start("git", ["rev-parse", "HEAD"], { cwd: directory, env, stdio: "pipe" }).trim();
+  if (head !== commit) {
+    throw new Error(`${commit} is not a commit, but points to ${head}`);
+  }
 }
 
 /** Builds rocket into a directory, unless that commit is already there. */
