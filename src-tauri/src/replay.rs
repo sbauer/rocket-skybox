@@ -62,17 +62,24 @@ pub async fn open_replay<R: Runtime>(
         loading
             .send(name.clone())
             .map_err(|error| error.to_string())?;
-        let cache = window
-            .path()
-            .app_cache_dir()
-            .map_err(|error| format!("The cache folder was not found: {error}"))?;
-        let page = make_page(&replay, &cache.join("matches"))?;
-        let state = window.state::<MatchPage>();
-        *state.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(page);
+        open(&window, &replay)?;
         Ok(Some(name))
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+/// Makes the match page of a replay, which replaces the one before. A command must
+/// not pass on a path from its caller. This blocks.
+pub fn open<R: Runtime>(window: &WebviewWindow<R>, replay: &Path) -> Result<(), String> {
+    let cache = window
+        .path()
+        .app_cache_dir()
+        .map_err(|error| format!("The cache folder was not found: {error}"))?;
+    let page = make_page(replay, &cache.join("matches"))?;
+    let state = window.state::<MatchPage>();
+    *state.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(page);
+    Ok(())
 }
 
 /// Answers every request to the page's address with the page, whatever the request says.
@@ -164,15 +171,7 @@ fn response(page: Option<Vec<u8>>) -> Response<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// An empty folder for a test, with a name that a shell or a URL would change.
-    fn folder(test: &str) -> std::path::PathBuf {
-        let name = format!("skybox {test} é 日本 & 'x' %20 {}", std::process::id());
-        let folder = std::env::temp_dir().join(name);
-        let _ = fs::remove_dir_all(&folder);
-        fs::create_dir_all(&folder).unwrap();
-        folder
-    }
+    use crate::test_folder as folder;
 
     fn is_empty(folder: &Path) -> bool {
         fs::read_dir(folder).unwrap().next().is_none()

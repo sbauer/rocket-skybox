@@ -1,0 +1,538 @@
+//! The replay library: the replays in one folder, as `rocket replays list` finds them.
+//! `src/library.ts` documents the commands and their results for the window.
+
+use std::{
+    ffi::OsStr,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
+};
+
+use serde::{Deserialize, Serialize};
+use tauri::{Manager, Runtime, WebviewWindow, async_runtime::spawn_blocking};
+use tauri_plugin_dialog::DialogExt;
+
+use crate::{replay, rocket};
+
+/// The version of `rocket`'s list that `Replays` describes.
+const SCHEMA_VERSION: u64 = 1;
+
+/// What the app knows about the library while it runs.
+#[derive(Default)]
+pub struct Library {
+    /// The paths in the current list. Only these can be opened without the file dialog.
+    listed: Mutex<Vec<String>>,
+    /// Held while a list is made. So the last one to start is also the last one to end,
+    /// and a list of the folder before can't replace the one of a new folder.
+    listing: Mutex<()>,
+}
+
+/// The app's settings, in a file in its configuration folder.
+#[derive(Serialize, Deserialize)]
+struct Settings {
+    replay_folder: PathBuf,
+}
+
+/// `rocket`'s list. Its `docs/json.md` describes the fields.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Replays {
+    directory: String,
+    replays: Vec<Replay>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Replay {
+    position: u64,
+    path: String,
+    file: String,
+    modified: Option<String>,
+    status: Status,
+    error: Option<String>,
+    name: Option<String>,
+    date: Option<String>,
+    map: Option<String>,
+    match_type: Option<String>,
+    blue_score: Option<i64>,
+    blue_score_derived: bool,
+    orange_score: Option<i64>,
+    orange_score_derived: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Status {
+    Ok,
+    Unreadable,
+}
+
+/// Why there is no list.
+#[derive(Debug, Serialize)]
+pub struct ListError {
+    kind: ErrorKind,
+    /// Can contain names of files, so show it only as text.
+    message: String,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ErrorKind {
+    /// There is no folder, or several, or it can't be read. Choosing one can help.
+    Folder,
+    /// Choosing a folder doesn't help.
+    Other,
+}
+
+impl ListError {
+    fn folder(message: impl ToString) -> Self {
+        let (kind, message) = (ErrorKind::Folder, message.to_string());
+        Self { kind, message }
+    }
+
+    fn other(message: impl ToString) -> Self {
+        let (kind, message) = (ErrorKind::Other, message.to_string());
+        Self { kind, message }
+    }
+}
+
+impl From<rocket::Error> for ListError {
+    fn from(error: rocket::Error) -> Self {
+        match error {
+            // By its documentation, this means that it can't find or read the folder.
+            rocket::Error::Failed {
+                status: Some(1), ..
+            } => Self::folder(error),
+            _ => Self::other(error),
+        }
+    }
+}
+
+/// Lists the replays in the remembered folder or, without one, in the folder
+/// that `rocket` finds.
+#[tauri::command]
+pub async fn list_replays<R: Runtime>(window: WebviewWindow<R>) -> Result<Replays, ListError> {
+    spawn_blocking(move || {
+        let settings = settings_file(&window).map_err(ListError::other)?;
+        let library = window.state::<Library>();
+        library.list(&settings, |args| rocket::run(args))
+    })
+    .await
+    .map_err(ListError::other)?
+}
+
+/// Asks for the replay folder and remembers it. Returns whether one was picked.
+///
+/// The caller can't choose the folder, because on Linux that could be the match
+/// page instead of the window.
+#[tauri::command]
+pub async fn choose_replay_folder<R: Runtime>(window: WebviewWindow<R>) -> Result<bool, String> {
+    spawn_blocking(move || {
+        let Some(folder) = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .blocking_pick_folder()
+        else {
+            return Ok(false);
+        };
+        let folder = folder.into_path().map_err(|error| error.to_string())?;
+        remember(&settings_file(&window)?, folder)?;
+        Ok(true)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Makes the match page of a replay in the current list, which replaces the one before.
+///
+/// `path` only says which one it is. Any other path is refused, whoever calls this.
+#[tauri::command]
+pub async fn open_listed_replay<R: Runtime>(
+    window: WebviewWindow<R>,
+    path: String,
+) -> Result<(), String> {
+    spawn_blocking(move || {
+        let listed = window.state::<Library>().find(&path)?;
+        replay::open(&window, Path::new(&listed))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+impl Library {
+    fn list(
+        &self,
+        settings: &Path,
+        rocket: impl FnOnce(&[&OsStr]) -> Result<Vec<u8>, rocket::Error>,
+    ) -> Result<Replays, ListError> {
+        let _listing = self.listing.lock().unwrap_or_else(PoisonError::into_inner);
+        let result = remembered(settings).and_then(|folder| {
+            let mut args = ["replays", "list", "--format", "json"]
+                .map(OsStr::new)
+                .to_vec();
+            if let Some(folder) = &folder {
+                args.extend([OsStr::new("--dir"), folder.as_os_str()]);
+            }
+            parse(&rocket(&args)?)
+        });
+        // Without a list, there is nothing to open.
+        let replays = result.iter().flat_map(|result| &result.replays);
+        let paths = replays.map(|replay| replay.path.clone()).collect();
+        *self.listed.lock().unwrap_or_else(PoisonError::into_inner) = paths;
+        result
+    }
+
+    /// Returns the path from the current list that is the same as this one.
+    fn find(&self, path: &str) -> Result<String, String> {
+        let listed = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = listed.iter().find(|listed| *listed == path);
+        found
+            .cloned()
+            .ok_or_else(|| "This replay is not in the current list".into())
+    }
+}
+
+fn parse(json: &[u8]) -> Result<Replays, ListError> {
+    #[derive(Deserialize)]
+    struct Version {
+        schema_version: u64,
+    }
+    let invalid = |error| ListError::other(format!("The replay list is not valid: {error}"));
+    // First, because the rest can look different in another version.
+    let Version { schema_version } = serde_json::from_slice(json).map_err(invalid)?;
+    if schema_version != SCHEMA_VERSION {
+        return Err(ListError::other(format!(
+            "The replay list has version {schema_version}, but the app only knows version {SCHEMA_VERSION}"
+        )));
+    }
+    serde_json::from_slice(json).map_err(invalid)
+}
+
+fn settings_file<R: Runtime>(window: &WebviewWindow<R>) -> Result<PathBuf, String> {
+    let folder = window.path().app_config_dir();
+    folder
+        .map(|folder| folder.join("settings.json"))
+        .map_err(|error| format!("The settings folder was not found: {error}"))
+}
+
+/// Returns the remembered folder, or `None` if none was chosen yet.
+fn remembered(settings: &Path) -> Result<Option<PathBuf>, ListError> {
+    // Choosing a folder replaces the file, so that solves all of these.
+    let invalid = |error: &dyn ToString| {
+        let error = error.to_string();
+        ListError::folder(format!("The remembered folder could not be read: {error}"))
+    };
+    let json = match fs::read(settings) {
+        Ok(json) => json,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(invalid(&error)),
+    };
+    let Settings { replay_folder } =
+        serde_json::from_slice(&json).map_err(|error| invalid(&error))?;
+    // `rocket` would ignore an empty path, and look for others in the working folder.
+    if !replay_folder.is_absolute() {
+        return Err(invalid(&"it has no full path"));
+    }
+    Ok(Some(replay_folder))
+}
+
+fn remember(settings: &Path, replay_folder: PathBuf) -> Result<(), String> {
+    // This fails for a path that is not Unicode. `rocket` could list such a folder,
+    // but its list would have paths that don't open.
+    let json = serde_json::to_vec(&Settings { replay_folder })
+        .map_err(|error| format!("This folder can't be used: {error}"))?;
+    // Renaming replaces the file at once, so it is never half written.
+    let new = settings.with_extension("new");
+    fs::create_dir_all(settings.parent().unwrap_or(settings))
+        .and_then(|()| fs::write(&new, json))
+        .and_then(|()| fs::rename(&new, settings))
+        .map_err(|error| format!("The folder could not be remembered: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        thread,
+        time::Duration,
+    };
+
+    use super::*;
+    use crate::test_folder;
+
+    /// Lists a chosen folder with the real `rocket`.
+    fn list(library: &Library, settings: &Path) -> Result<Replays, ListError> {
+        library.list(settings, |args| rocket::run(args))
+    }
+
+    fn json(version: u64, replays: &str) -> Vec<u8> {
+        format!(r#"{{"schema_version": {version}, "directory": "/d", "replays": [{replays}]}}"#)
+            .into_bytes()
+    }
+
+    const READABLE: &str = r#"{
+        "position": 1, "path": "/d/a.replay", "file": "a.replay",
+        "modified": "2026-12-20T21:14:00Z", "status": "ok", "error": null,
+        "name": null, "date": "2026-12-20 21-14-00", "map": "street_p",
+        "match_type": "Online", "blue_score": 2, "blue_score_derived": false,
+        "orange_score": 0, "orange_score_derived": true
+    }"#;
+
+    #[test]
+    fn results_have_the_same_fields_as_the_list() {
+        let result = serde_json::to_value(parse(&json(1, READABLE)).unwrap()).unwrap();
+        let replay: serde_json::Value = serde_json::from_str(READABLE).unwrap();
+        let expected = serde_json::json!({ "directory": "/d", "replays": [replay] });
+        assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn other_versions_and_broken_lists_are_refused() {
+        let library = Library::default();
+        let none = Path::new("no-settings");
+        for (list, expected) in [
+            (json(2, READABLE), "has version 2, but"),
+            // The version decides, even if nothing else is known.
+            (br#"{"schema_version": 0}"#.to_vec(), "has version 0, but"),
+            (br#"{"replays": []}"#.to_vec(), "missing field"),
+            (json(1, r#"{"position": 1}"#), "missing field"),
+            (b"".to_vec(), "not valid"),
+        ] {
+            library.list(none, |_| Ok(json(1, READABLE))).unwrap();
+            let error = library.list(none, |_| Ok(list)).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Other);
+            assert!(error.message.contains(expected), "{}", error.message);
+            assert!(library.find("/d/a.replay").is_err());
+        }
+    }
+
+    #[test]
+    fn only_the_current_list_can_be_opened() {
+        let library = Library::default();
+        let none = Path::new("no-settings");
+        assert!(library.find("/d/a.replay").is_err());
+        library.list(none, |_| Ok(json(1, READABLE))).unwrap();
+        assert_eq!(library.find("/d/a.replay").unwrap(), "/d/a.replay");
+        for path in [
+            "",
+            "1",
+            "latest",
+            "a.replay",
+            "/d/../d/a.replay",
+            "/d/b.replay",
+        ] {
+            let error = library.find(path).unwrap_err();
+            assert_eq!(error, "This replay is not in the current list", "{path}");
+        }
+        library.list(none, |_| Ok(json(1, ""))).unwrap();
+        assert!(library.find("/d/a.replay").is_err());
+    }
+
+    #[test]
+    fn last_list_to_start_is_the_current_one() {
+        let (library, none) = (Library::default(), Path::new("no-settings"));
+        let first_is_done = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let first = library.list(none, |_| {
+                scope.spawn(|| {
+                    library.list(none, |_| {
+                        assert!(first_is_done.load(Ordering::SeqCst));
+                        Ok(json(1, READABLE))
+                    })
+                });
+                // Enough for the second one to get ahead, if it could.
+                thread::sleep(Duration::from_millis(100));
+                first_is_done.store(true, Ordering::SeqCst);
+                Ok(json(1, ""))
+            });
+            assert!(first.unwrap().replays.is_empty());
+        });
+        assert!(library.find("/d/a.replay").is_ok());
+    }
+
+    #[test]
+    fn without_a_choice_rocket_looks_for_the_folder() {
+        let none = Path::new("no-settings");
+        let result = Library::default().list(none, |args| {
+            assert_eq!(args, ["replays", "list", "--format", "json"]);
+            Ok(json(1, ""))
+        });
+        assert!(result.unwrap().replays.is_empty());
+    }
+
+    #[test]
+    fn rocket_errors_say_if_a_folder_helps() {
+        for (status, expected) in [
+            (Some(1), ErrorKind::Folder),
+            (Some(2), ErrorKind::Other),
+            (None, ErrorKind::Other),
+        ] {
+            let message = "rocket: multiple replay libraries detected".to_owned();
+            let error = Library::default()
+                .list(Path::new("no-settings"), |_| {
+                    Err(rocket::Error::Failed { status, message })
+                })
+                .unwrap_err();
+            assert_eq!(error.kind, expected);
+            assert_eq!(error.message, "rocket: multiple replay libraries detected");
+        }
+        let error = serde_json::to_value(ListError::folder("none")).unwrap();
+        let expected = serde_json::json!({ "kind": "folder", "message": "none" });
+        assert_eq!(error, expected);
+    }
+
+    // On Windows, `rocket` asks the system for the folder, so a test can't move it.
+    #[cfg(unix)]
+    #[test]
+    fn no_folder_is_reported() {
+        let home = test_folder("no folder");
+        let error = Library::default()
+            .list(&home.join("none"), |args| rocket::run_at_home(&home, args))
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Folder);
+        let expected = "no replay library detected";
+        assert!(error.message.contains(expected), "{}", error.message);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    // Only on Linux are there several places to look in.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn several_folders_are_reported() {
+        let home = test_folder("several");
+        let demos = "drive_c/users/me/Documents/My Games/Rocket League/TAGame/Demos";
+        let folders = ["one", "two"].map(|game| home.join("Games").join(game).join(demos));
+        for folder in &folders {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let library = Library::default();
+        let settings = home.join("settings.json");
+        let run = |args: &[&OsStr]| rocket::run_at_home(&home, args);
+        let error = library.list(&settings, run).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Folder);
+        let expected = "multiple replay libraries detected";
+        assert!(error.message.contains(expected), "{}", error.message);
+
+        // Choosing one of them is the way out.
+        remember(&settings, folders[1].clone()).unwrap();
+        let replays = library.list(&settings, run).unwrap();
+        assert_eq!(Path::new(&replays.directory), folders[1]);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn chosen_folder_is_remembered_and_listed() {
+        let folder = test_folder("chosen");
+        let settings = folder.join("new").join("settings.json");
+        let (first, second) = (folder.join("first"), folder.join("second"));
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        let library = Library::default();
+
+        remember(&settings, first.clone()).unwrap();
+        let empty = list(&library, &settings).unwrap();
+        assert_eq!(Path::new(&empty.directory), first);
+        assert!(empty.replays.is_empty());
+
+        fs::write(second.join("kaputt ü.replay"), "not a replay").unwrap();
+        fs::write(second.join("notes.txt"), "not a replay").unwrap();
+        remember(&settings, second.clone()).unwrap();
+        // As after a new start of the app, nothing but the file is needed.
+        let library = Library::default();
+        let replays = list(&library, &settings).unwrap().replays;
+        assert_eq!(replays.len(), 1);
+        let replay = &replays[0];
+        assert!(matches!(replay.status, Status::Unreadable));
+        assert_eq!(replay.file, "kaputt ü.replay");
+        assert_eq!(Path::new(&replay.path), second.join("kaputt ü.replay"));
+        assert!(replay.error.as_ref().unwrap().contains("header data"));
+        assert!(replay.modified.is_some());
+        assert_eq!(library.find(&replay.path).unwrap(), replay.path);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    // On Windows, making links needs a special right.
+    #[cfg(unix)]
+    #[test]
+    fn broken_link_stays_in_the_list() {
+        let folder = test_folder("link");
+        let settings = folder.join("settings.json");
+        std::os::unix::fs::symlink("gone", folder.join("link.replay")).unwrap();
+        remember(&settings, folder.clone()).unwrap();
+        let replays = list(&Library::default(), &settings).unwrap().replays;
+        assert_eq!(replays.len(), 1);
+        assert!(matches!(replays[0].status, Status::Unreadable));
+        assert!(replays[0].error.is_some());
+        assert_eq!(replays[0].modified, None);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn removed_folder_is_reported_but_not_forgotten() {
+        let folder = test_folder("removed folder");
+        let settings = folder.join("settings.json");
+        let replays = folder.join("replays");
+        fs::create_dir(&replays).unwrap();
+        fs::write(replays.join("a.replay"), "not a replay").unwrap();
+        remember(&settings, replays.clone()).unwrap();
+        let library = Library::default();
+        let path = list(&library, &settings).unwrap().replays[0].path.clone();
+
+        fs::remove_dir_all(&replays).unwrap();
+        let error = list(&library, &settings).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Folder);
+        let expected = "read replay directory";
+        assert!(error.message.contains(expected), "{}", error.message);
+        assert!(library.find(&path).is_err());
+
+        // It can be on a drive that comes back.
+        fs::create_dir(&replays).unwrap();
+        assert!(list(&library, &settings).unwrap().replays.is_empty());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn damaged_settings_ask_for_a_folder() {
+        let folder = test_folder("damaged settings");
+        let settings = folder.join("settings.json");
+        for content in [
+            "",
+            "{}",
+            r#"{"replay_folder": ""}"#,
+            r#"{"replay_folder": "replays"}"#,
+        ] {
+            fs::write(&settings, content).unwrap();
+            let result = Library::default().list(&settings, |_| panic!("rocket was started"));
+            let error = result.unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Folder, "{content}");
+            let expected = "remembered folder could not be read";
+            assert!(error.message.contains(expected), "{}", error.message);
+        }
+        remember(&settings, folder.clone()).unwrap();
+        assert_eq!(remembered(&settings).unwrap(), Some(folder.clone()));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn unusable_settings_folder_is_an_error() {
+        let folder = test_folder("unusable settings");
+        let file = folder.join("file");
+        fs::write(&file, "").unwrap();
+        let error = remember(&file.join("settings.json"), folder.clone()).unwrap_err();
+        assert!(error.contains("could not be remembered"), "{error}");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    // macOS doesn't allow such names, but the path alone is enough here.
+    #[cfg(unix)]
+    #[test]
+    fn folder_without_a_unicode_name_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let folder = test_folder("not unicode");
+        let settings = folder.join("settings.json");
+        let name = OsStr::from_bytes(b"/replays \xff");
+        let error = remember(&settings, name.into()).unwrap_err();
+        assert!(error.contains("This folder can't be used"), "{error}");
+        assert!(!settings.exists());
+        fs::remove_dir_all(folder).unwrap();
+    }
+}
