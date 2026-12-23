@@ -158,9 +158,9 @@ mod tests {
     fn window_can_open_only_listed_replays() {
         let folder = super::test_folder("window");
         let path = folder.to_str().unwrap();
-        let replay = folder.join("listed.replay");
+        let listed = folder.join("listed.replay");
         let other = folder.join("other");
-        fs::write(&replay, "not a replay").unwrap();
+        fs::write(&listed, "not a replay").unwrap();
         fs::write(&other, "not a replay").unwrap();
         let settings = json!({ "replay_folder": path }).to_string();
         fs::write(folder.join("settings.json"), settings).unwrap();
@@ -169,17 +169,24 @@ mod tests {
 
         // Nothing is listed yet.
         let refused = "This replay is not in the current list";
-        assert_eq!(open(&replay).unwrap_err(), refused);
+        assert_eq!(open(&listed).unwrap_err(), refused);
 
         let library = call(&window, "list_replays", json!({})).unwrap();
         assert_eq!(library["directory"], path);
         assert_eq!(library["replays"].as_array().unwrap().len(), 1);
-        assert_eq!(library["replays"][0]["path"], replay.to_str().unwrap());
+        assert_eq!(library["replays"][0]["path"], listed.to_str().unwrap());
 
         // This error is from `rocket`, so the file was opened.
-        let error = open(&replay).unwrap_err().to_string();
+        let error = open(&listed).unwrap_err().to_string();
         assert!(error.contains("header data"), "{error}");
         assert_eq!(open(&other).unwrap_err(), refused);
+
+        // The window ignores a file dropped while another one is opened.
+        replay::drop_files(&window.as_ref().window(), &[other.clone()]);
+        open(&listed).unwrap_err();
+        let args = json!({ "loading": "__CHANNEL__:1" });
+        let dropped = call(&window, "open_dropped_replay", args);
+        assert_eq!(dropped.unwrap(), Value::Null);
 
         // A caller can't choose the folder.
         let other = json!({ "folder": "/", "dir": "/", "path": "/" });

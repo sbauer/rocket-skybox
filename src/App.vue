@@ -25,6 +25,7 @@ const listButton = useTemplateRef("listButton");
 const library = useTemplateRef("library");
 const frame = useTemplateRef("frame");
 let matches = 0;
+let mounted = true;
 
 // The window's own storage. The match page can't reach it.
 const LIST_HIDDEN = "list-hidden";
@@ -35,8 +36,17 @@ const [listKey, listKeyName] = navigator.platform.startsWith("Mac")
   : ["Control+B", "Ctrl+B"];
 
 onMounted(() => addEventListener("message", onMessage));
-onUnmounted(() => removeEventListener("message", onMessage));
-onMounted(() => listen("replay-dropped", () => openFile("open_dropped_replay")));
+onUnmounted(() => {
+  removeEventListener("message", onMessage);
+  mounted = false;
+});
+onMounted(() =>
+  listen("replay-dropped", () => {
+    // Vite mounts the window again after a change, and ending the old listener would
+    // need another permission. Only one of them gets the file.
+    if (mounted) void openFile("open_dropped_replay");
+  }),
+);
 onMounted(async () => {
   try {
     version.value = `Version ${await getVersion()}`;

@@ -49,3 +49,14 @@ test.each([
     expect(press(key)).toEqual(LEFT);
   }
 });
+
+test("works when the page stops the event", () => {
+  const postMessage = vi.fn();
+  vi.stubGlobal("navigator", { platform: "Win32" });
+  vi.stubGlobal("top", { postMessage });
+  new Function(script)();
+  document.body.addEventListener("keydown", (event) => event.stopPropagation());
+  const press = { key: "b", ctrlKey: true, bubbles: true, cancelable: true };
+  document.body.dispatchEvent(new KeyboardEvent("keydown", press));
+  expect(postMessage).toHaveBeenCalledWith("toggle-list", "*");
+});

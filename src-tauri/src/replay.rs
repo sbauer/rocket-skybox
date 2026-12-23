@@ -55,6 +55,7 @@ pub async fn open_replay<R: Runtime>(
             .add_filter("Rocket League replays", &["replay"])
             .blocking_pick_file()
         else {
+            forget_dropped(&window);
             return Ok(None);
         };
         let replay = file.into_path().map_err(|error| error.to_string())?;
@@ -105,13 +106,21 @@ pub async fn open_dropped_replay<R: Runtime>(
     .map_err(|error| error.to_string())?
 }
 
+/// The window ignores a file that is dropped while it opens another one, so that file
+/// must not be opened later.
+fn forget_dropped<R: Runtime>(window: &WebviewWindow<R>) {
+    let state = window.state::<Dropped>();
+    *state.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
 fn is_replay(file: &Path) -> bool {
     file.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("replay"))
 }
 
 fn file_name(file: &Path) -> String {
-    let name = file.file_name().unwrap_or_default();
+    // Only a whole drive or `/` has no name.
+    let name = file.file_name().unwrap_or(file.as_os_str());
     name.to_string_lossy().into_owned()
 }
 
@@ -136,7 +145,9 @@ pub fn open<R: Runtime>(window: &WebviewWindow<R>, replay: &Path) -> Result<(), 
         .path()
         .app_cache_dir()
         .map_err(|error| format!("The cache folder was not found: {error}"))?;
-    let page = make_page(replay, &cache.join("matches"))?;
+    let page = make_page(replay, &cache.join("matches"));
+    forget_dropped(window);
+    let page = page?;
     let state = window.state::<MatchPage>();
     *state.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(page);
     Ok(())
@@ -301,6 +312,14 @@ mod tests {
         for name in ["/a.txt", "/replay", "/.replay", "/a.replay.zip", "/", ""] {
             assert!(!is_replay(Path::new(name)), "{name}");
         }
+    }
+
+    #[test]
+    fn names_are_never_empty() {
+        assert_eq!(file_name(Path::new("/d/a.replay")), "a.replay");
+        assert_eq!(file_name(Path::new("/")), "/");
+        #[cfg(windows)]
+        assert_eq!(file_name(Path::new(r"C:\")), r"C:\");
     }
 
     #[test]

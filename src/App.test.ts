@@ -342,3 +342,14 @@ test("hiding the list keeps the focus where it can be used", async () => {
   await pressShortcut();
   expect(document.activeElement).toBe(frame);
 });
+
+test("only the mounted window opens a dropped file", async () => {
+  const { wrapper, openings } = await start();
+  // Vite does this after a change, without ending the listener.
+  mount(App, { attachTo: document.body });
+  await flushPromises();
+  wrapper.unmount();
+  await emit("replay-dropped");
+  await flushPromises();
+  expect(openings).toHaveLength(1);
+});
