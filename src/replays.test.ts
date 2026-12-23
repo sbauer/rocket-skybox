@@ -281,6 +281,13 @@ test("a day in other digits is not found in the year", () => {
   expect(search([fifth!, twentieth!], "ديسمبر ٢٠", "ar-EG")).toEqual([twentieth]);
 });
 
+test.each(["ARALIK", "aralık", "Aralik"])("finds the Turkish December by %j", (query) => {
+  const [december, may] = ["12", "05"].map((month) =>
+    toRow(replay({ date: `2026-${month}-20 21-14-00` }), "tr-TR"),
+  );
+  expect(search([december!, may!], query, "tr-TR")).toEqual([december]);
+});
+
 test("keys stay the same in another list, and are unique for replays with the same path", () => {
   const same = { path: "/d/same.replay" };
   const before = [replay(), replay({ ...same, position: 2 }), replay({ ...same, position: 3 })];

@@ -137,6 +137,8 @@ function plain(text: string): string {
       // such as 21:14 or 21.14 after a period is not a part of it.
       .replace(/(?<=\d\.) (?=\d+(?!\d|[:.]\d))/g, "")
       .toLowerCase()
+      // The capital of the Turkish ı is I, which becomes i.
+      .replaceAll("ı", "i")
   );
 }
 
