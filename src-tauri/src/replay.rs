@@ -92,10 +92,10 @@ pub async fn open_dropped_replay<R: Runtime>(
         let Some(first) = files.first() else {
             return Ok(None);
         };
-        // A folder can have such a name too.
+        // Folders and pipes can have such a name too, and `rocket` could wait for a pipe forever.
         let mut replays = files
             .iter()
-            .filter(|file| is_replay(file) && !file.is_dir());
+            .filter(|file| is_replay(file) && file.is_file());
         let Some(replay) = replays.next() else {
             return Err(format!("{} is not a .replay file", file_name(first)));
         };

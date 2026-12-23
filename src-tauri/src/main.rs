@@ -137,7 +137,11 @@ mod tests {
         fs::create_dir(&archive).unwrap();
         // Of two drops, the last one counts.
         drop(&[folder.join("gone.replay")]);
-        drop(&[folder.join("notes.txt"), archive.clone(), replay]);
+        let stream = folder.join("stream.replay");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/dev/null", &stream).unwrap();
+        let files = [folder.join("notes.txt"), archive.clone(), stream, replay];
+        drop(&files);
         // This error is from `rocket`, so the file was opened.
         let error = open().unwrap_err().to_string();
         assert!(error.contains("dropped.replay"), "{error}");
