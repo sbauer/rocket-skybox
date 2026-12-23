@@ -109,6 +109,8 @@ test("shows hostile texts only as text", async () => {
   const all = { name: HOSTILE, map: HOSTILE, date: HOSTILE, match_type: HOSTILE };
   await list([readable(1, all), unreadable(2, HOSTILE)], `/${HOSTILE}`);
   expect(wrapper.find("img").exists()).toBe(false);
+  // Kept apart from the text around it, whatever its direction.
+  expect(wrapper.get("[role=status] bdi").text()).toBe(HOSTILE);
   const [first, second] = wrapper.findAll("li button");
   expect(first!.text().split(HOSTILE)).toHaveLength(5);
   expect(second!.text()).toContain(HOSTILE);

@@ -26,7 +26,7 @@ const rows = computed(() => toRows(library.value?.replays ?? []));
 const found = computed(() => search(rows.value, query.value));
 const folder = computed(() => {
   const path = library.value?.directory ?? "";
-  // The last part, on every system. A drive such as `C:\` has none.
+  // The last part, on every system. Only `/` has none.
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 });
 const count = computed(() => {
@@ -125,7 +125,7 @@ function open(row: Row) {
       </div>
       <p class="status" role="status">
         <template v-if="loading">Loading replays...</template>
-        <span v-else-if="library" :title="library.directory">{{ count }} in {{ folder }}</span>
+        <span v-else-if="library" :title="library.directory">{{ count }} in <bdi>{{ folder }}</bdi></span>
       </p>
       <p v-if="chooseError" class="error" role="alert">{{ chooseError }}</p>
     </div>

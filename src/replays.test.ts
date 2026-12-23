@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { LibraryReplay, ReadableReplay } from "./library";
 import { parseDate, search, toRow, toRows } from "./replays";
 
@@ -308,6 +308,50 @@ test.each([
     toRow(replay({ date: `2026-${time}-00` }), locale),
   );
   expect(search([wanted!, ...others], query, locale)).toEqual([wanted]);
+});
+
+test.each([
+  ["de-DE", "5.3.2026"],
+  ["de-DE", "05.03.2026"],
+  ["de-DE", "5. 3. 2026"],
+  ["ja", "2026/3/5"],
+  ["pt-PT", "5/3/2026"],
+  ["bg", "5.3.2026"],
+  ["ar-EG", "5/3/2026"],
+  ["lt", "2026-3-5"],
+])("zeros don't matter in %s: %j", (locale, query) => {
+  const [wanted, ...others] = ["03-05", "03-15", "05-03", "12-05"].map((day) =>
+    toRow(replay({ date: `2026-${day} 21-14-00` }), locale),
+  );
+  expect(search([wanted!, ...others], query, locale)).toEqual([wanted]);
+});
+
+test.each([
+  ["en-US", "11:14 PM", "2026-12-20 13-14-00", "11:14 pm 1:14 pm"],
+  ["fi-FI", "Match 15.12", "2026-12-05 05-12-00", "15.12 5.12.2026 5.12"],
+])("a time inside a longer number stays there in %s", (locale, name, date, query) => {
+  const named = toRow(replay({ name, date }), locale);
+  expect(search([named], query, locale)).toEqual([named]);
+});
+
+test("a period is not found where there is none", () => {
+  const [with_, without] = ["Mr. X", "Mr X"].map((name) => toRow(replay({ name }), "en-US"));
+  expect(search([with_!, without!], ".", "en-US")).toEqual([with_]);
+});
+
+test("a search without numbers makes no dates", () => {
+  const rows = [toRow(replay(), "en-US")];
+  // Nothing else uses this language, so the first date needs a new format.
+  const format = vi.spyOn(Intl, "DateTimeFormat");
+  try {
+    expect(search(rows, "", "nl-BE")).toEqual(rows);
+    expect(search(rows, "sovereign", "nl-BE")).toEqual(rows);
+    expect(format).not.toHaveBeenCalled();
+    search(rows, "20", "nl-BE");
+    expect(format).toHaveBeenCalled();
+  } finally {
+    format.mockRestore();
+  }
 });
 
 test("keys stay the same in another list, and are unique for replays with the same path", () => {

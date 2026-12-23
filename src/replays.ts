@@ -161,22 +161,24 @@ function asciiDigit(digit: string): string {
 export function search(rows: Row[], query: string, locale?: string): Row[] {
   const tests: Test[] = [];
   let rest = plain(query);
+  // Every day and time has a digit, so other searches don't need the lists of them.
+  const hasDigit = /\d/.test(rest);
   const years = new Set(rows.map((row) => row.isoDay.slice(0, 4)).filter(Boolean));
-  const day = [...years]
+  const day = (hasDigit ? [...years] : [])
     .flatMap((year) => daysOf(year, locale))
     .find((text) => contains(rest, text));
   if (day !== undefined) {
     tests.push((text) => contains(text, day));
-    rest = rest.replace(day, " ");
+    rest = rest.replace(whole(day), "$1 ");
   }
   // In Finnish, 5.12 is a time and also the start of a date. After a day, it is a time.
-  const clock = clocks(locale).find(
+  const clock = (hasDigit ? clocks(locale) : []).find(
     (text) => (day !== undefined || text.includes(" ")) && contains(rest, text),
   );
   if (clock !== undefined) {
     const inText = clock.includes(" ");
     tests.push((text, row) => row.clock === clock || (inText && contains(text, clock)));
-    rest = rest.replace(clock, " ");
+    rest = rest.replace(whole(clock), "$1 ");
   }
   tests.push(...rest.split(/[\s,]+/).filter(Boolean).map(wordTest));
   return rows.filter((row) => row.texts.some((text) => tests.every((test) => test(text, row))));
@@ -208,10 +210,13 @@ function shown(key: string, length: number, text: (index: number) => string): st
   return list;
 }
 
-/** Whether the text has this phrase, and not as a part of longer numbers, as 8:58 in 18:58. */
 function contains(text: string, phrase: string): boolean {
-  if (!text.includes(phrase)) return false;
-  return new RegExp(`(?:^|\\D)${literal(phrase)}(?!\\d)`, "u").test(text);
+  return text.includes(phrase) && whole(phrase).test(text);
+}
+
+/** Finds this phrase, but not as a part of longer numbers, as 8:58 in 18:58. */
+function whole(phrase: string): RegExp {
+  return new RegExp(`(^|\\D)${literal(phrase)}(?!\\d)`, "u");
 }
 
 /** Looks at one of the texts of a row, and at its clock time and ISO day. */
@@ -227,14 +232,15 @@ function wordTest(word: string): Test {
     return (text) => number.test(text);
   }
   if (/^\d/.test(word)) {
-    // So that "5.12.2026" doesn't find the 25th.
-    const start = new RegExp(`(?:^|\\D)0?${literal(word.replace(/^0(?=\d)/, ""))}`, "u");
+    // Each number can have a zero or not, so "5.3.2026" finds 05.03.2026, but not the 25th.
+    const numbers = literal(word).replace(/(^|\D)0?(?=\d)/g, (_, before) => `${before}0?`);
+    const start = new RegExp(`(?:^|\\D)${numbers}`, "u");
     // A time can be typed without its spaces, as 9:14pm.
     return (text, { clock, isoDay }) =>
       start.test(text) || start.test(clock.replaceAll(" ", "")) || isoDay.startsWith(word);
   }
   // "dec." is a short form of "december".
-  const letters = word.replace(/\.$/, "");
+  const letters = word.replace(/(.)\.$/, "$1");
   return (text, { clock }) => text.includes(letters) || clock.includes(letters);
 }
 
