@@ -172,7 +172,6 @@ test.each([
   ["de-DE", "5. 21:14"],
   ["da-DK", "5. 21.14"],
   ["cs-CZ", "5.12.2026 21:14"],
-  ["ko-KR", "2026. 12. 5"],
 ])("a time after a period is a word of its own in %s: %j", (locale, query) => {
   const [wanted, ...others] = ["12-05", "12-06", "11-06"].map((day) =>
     toRow(replay({ date: `2026-${day} 21-14-00` }), locale),
@@ -228,6 +227,37 @@ test.each([
   );
   expect(search([fifth!, twelfth!], query, locale)).toEqual([twelfth]);
   expect(search([fifth!], query, locale)).toEqual([]);
+});
+
+// Without the last period, and with the day and month swapped in another replay.
+test.each([
+  ["ko-KR", "2026. 12. 5"],
+  ["ko-KR", "2026. 12. 5 online"],
+  ["ko-KR", "12. 5"],
+  ["cs-CZ", "5. 12"],
+  ["cs-CZ", "5. 12. 2026"],
+  ["cs-CZ", "online 5. 12, 21:14"],
+  ["de-DE", "5. 12"],
+])("the order of numbers in a date counts in %s: %j", (locale, query) => {
+  const [wanted, ...others] = ["12-05", "05-12", "12-12"].map((day) =>
+    toRow(replay({ date: `2026-${day} 21-14-00` }), locale),
+  );
+  expect(search([wanted!, ...others], query, locale)).toEqual([wanted]);
+});
+
+test("the month is not taken for the day at the end of a date", () => {
+  const [fifth, twelfth] = ["05", "12"].map((day) =>
+    toRow(replay({ date: `2026-12-${day} 21-14-00` }), "ko-KR"),
+  );
+  expect(search([fifth!, twelfth!], "2026. 12. 12", "ko-KR")).toEqual([twelfth]);
+  expect(search([fifth!], "2026. 12. 12", "ko-KR")).toEqual([]);
+});
+
+test("numbers after a period in a name are found", () => {
+  const named = row({ name: "Best of 5. 3 wins" });
+  for (const query of ["5. 3", "5. 3 wins", "5. 3 w", "best 3"]) {
+    expect(search([named], query, "en-GB"), query).toEqual([named]);
+  }
 });
 
 test("a day in other digits is not found in the year", () => {

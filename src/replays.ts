@@ -134,7 +134,7 @@ function plain(text: string): string {
       .replace(/\s+/g, " ")
       // Some languages write "5. 12. 2026". It stays one word, so the order counts. A time
       // such as 21:14 or 21.14 after a period is not a part of it.
-      .replace(/(?<=\p{Nd}\.) (?=\p{Nd}{1,2}\.(?!\p{Nd})|\p{Nd}{4}(?!\p{Nd}))/gu, "")
+      .replace(/(?<=\p{Nd}\.) (?=\p{Nd}+(?!\p{Nd}|[:.]\p{Nd}))/gu, "")
       .toLowerCase()
   );
 }
