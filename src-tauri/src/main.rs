@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(open(&other).unwrap_err(), refused);
 
         // The window ignores a file dropped while another one is opened.
-        replay::drop_files(&window.as_ref().window(), &[other.clone()]);
+        replay::drop_files(&window.as_ref().window(), std::slice::from_ref(&other));
         open(&listed).unwrap_err();
         let args = json!({ "loading": "__CHANNEL__:1" });
         let dropped = call(&window, "open_dropped_replay", args);
