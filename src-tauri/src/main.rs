@@ -153,6 +153,13 @@ mod tests {
         assert_eq!(open().unwrap_err(), "notes.txt is not a .replay file");
         drop(&[archive]);
         assert_eq!(open().unwrap_err(), "archive.replay is not a .replay file");
+        // The window ignores a file dropped while another one is refused.
+        let refused: Result<(), ()> = replay::opening(&window, || {
+            drop(&files);
+            Err(())
+        });
+        assert!(refused.is_err());
+        assert_eq!(open().unwrap(), Value::Null);
         // Such as text from another program.
         drop(&[]);
         assert_eq!(open().unwrap(), Value::Null);

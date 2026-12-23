@@ -48,19 +48,19 @@ pub async fn open_replay<R: Runtime>(
 ) -> Result<Option<String>, String> {
     // Both the dialog and `rocket` block.
     spawn_blocking(move || {
-        let Some(file) = window
-            .dialog()
-            .file()
-            .set_parent(&window)
-            .add_filter("Rocket League replays", &["replay"])
-            .blocking_pick_file()
-        else {
-            // The window ignored what was dropped during the dialog.
-            take_dropped(&window);
-            return Ok(None);
-        };
-        let replay = file.into_path().map_err(|error| error.to_string())?;
-        open_named(&window, &replay, &loading).map(Some)
+        opening(&window, || {
+            let Some(file) = window
+                .dialog()
+                .file()
+                .set_parent(&window)
+                .add_filter("Rocket League replays", &["replay"])
+                .blocking_pick_file()
+            else {
+                return Ok(None);
+            };
+            let replay = file.into_path().map_err(|error| error.to_string())?;
+            open_named(&window, &replay, &loading).map(Some)
+        })
     })
     .await
     .map_err(|error| error.to_string())?
@@ -88,21 +88,31 @@ pub async fn open_dropped_replay<R: Runtime>(
     loading: Channel<String>,
 ) -> Result<Option<String>, String> {
     spawn_blocking(move || {
-        let files = take_dropped(&window);
-        let Some(first) = files.first() else {
-            return Ok(None);
-        };
-        // Folders and pipes can have such a name too, and `rocket` could wait for a pipe forever.
-        let mut replays = files
-            .iter()
-            .filter(|file| is_replay(file) && file.is_file());
-        let Some(replay) = replays.next() else {
-            return Err(format!("{} is not a .replay file", file_name(first)));
-        };
-        open_named(&window, replay, &loading).map(Some)
+        opening(&window, || {
+            let files = take_dropped(&window);
+            let Some(first) = files.first() else {
+                return Ok(None);
+            };
+            // Folders and pipes can have such a name too, and `rocket` could wait for a pipe forever.
+            let mut replays = files
+                .iter()
+                .filter(|file| is_replay(file) && file.is_file());
+            let Some(replay) = replays.next() else {
+                return Err(format!("{} is not a .replay file", file_name(first)));
+            };
+            open_named(&window, replay, &loading).map(Some)
+        })
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+/// Runs `work`, which opens a replay. The window ignores what is dropped meanwhile, so
+/// that is forgotten, also after an error. Otherwise, a later call could open it.
+pub fn opening<R: Runtime, T>(window: &WebviewWindow<R>, work: impl FnOnce() -> T) -> T {
+    let result = work();
+    take_dropped(window);
+    result
 }
 
 /// Returns the files of the last drop, and forgets them.
@@ -143,10 +153,7 @@ pub fn open<R: Runtime>(window: &WebviewWindow<R>, replay: &Path) -> Result<(), 
         .path()
         .app_cache_dir()
         .map_err(|error| format!("The cache folder was not found: {error}"))?;
-    let page = make_page(replay, &cache.join("matches"));
-    // The window ignored what was dropped meanwhile, so it must not be opened later.
-    take_dropped(window);
-    let page = page?;
+    let page = make_page(replay, &cache.join("matches"))?;
     let state = window.state::<MatchPage>();
     *state.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(page);
     Ok(())
