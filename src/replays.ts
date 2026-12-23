@@ -139,6 +139,8 @@ function plain(text: string): string {
       .toLowerCase()
       // The capital of the Turkish ı is I, which becomes i.
       .replaceAll("ı", "i")
+      // At the end of a word, the Greek Σ becomes ς, also when the word is only partly typed.
+      .replaceAll("ς", "σ")
   );
 }
 

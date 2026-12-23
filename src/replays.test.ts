@@ -288,6 +288,16 @@ test.each(["ARALIK", "aralık", "Aralik"])("finds the Turkish December by %j", (
   expect(search([december!, may!], query, "tr-TR")).toEqual([december]);
 });
 
+test.each(["ΑΥΓΟΥ", "ΑΥΓΟΥΣ", "αυγους", "ΑΥΓΟΥΣΤ", "Αυγούστου"])(
+  "finds the Greek August by %j",
+  (query) => {
+    const [august, may] = ["08", "05"].map((month) =>
+      toRow(replay({ date: `2026-${month}-20 21-14-00` }), "el-GR"),
+    );
+    expect(search([august!, may!], query, "el-GR")).toEqual([august]);
+  },
+);
+
 test("keys stay the same in another list, and are unique for replays with the same path", () => {
   const same = { path: "/d/same.replay" };
   const before = [replay(), replay({ ...same, position: 2 }), replay({ ...same, position: 3 })];
