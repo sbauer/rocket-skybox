@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { getVersion } from "@tauri-apps/api/app";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { computed, nextTick, onMounted, ref, useTemplateRef } from "vue";
+import { listen } from "@tauri-apps/api/event";
+import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef } from "vue";
 import { openListedReplay } from "./library";
 import ReplayLibrary from "./ReplayLibrary.vue";
 import type { Row } from "./replays";
 
 // Names and messages come from files of other people, so show them only as text.
-// `key` is that of the row in the list, and null for a replay from the file dialog.
+// `key` is that of the row in the list, and null for a picked or dropped file.
 type View =
   | { state: "start"; key: null }
   | { state: "loading"; key: string | null; name: string }
@@ -20,9 +21,22 @@ const current = computed(() => view.value.key);
 // Only one replay can be opened at a time, because there is only one match page.
 const opening = ref(false);
 const button = useTemplateRef("button");
+const listButton = useTemplateRef("listButton");
+const library = useTemplateRef("library");
 const frame = useTemplateRef("frame");
 let matches = 0;
 
+// The window's own storage. The match page can't reach it.
+const LIST_HIDDEN = "list-hidden";
+const listHidden = ref(localStorage.getItem(LIST_HIDDEN) === "true");
+// `shortcut.js` in the app handles the key.
+const [listKey, listKeyName] = navigator.platform.startsWith("Mac")
+  ? ["Meta+B", "⌘B"]
+  : ["Control+B", "Ctrl+B"];
+
+onMounted(() => addEventListener("message", onMessage));
+onUnmounted(() => removeEventListener("message", onMessage));
+onMounted(() => listen("replay-dropped", () => openFile("open_dropped_replay")));
 onMounted(async () => {
   try {
     version.value = `Version ${await getVersion()}`;
@@ -31,7 +45,30 @@ onMounted(async () => {
   }
 });
 
-async function openReplay() {
+/** The shortcut can come from the match page, so don't use anything else it sends. */
+function onMessage({ data }: MessageEvent) {
+  if (data === "toggle-list") void toggleList();
+}
+
+async function toggleList() {
+  const hadFocus = library.value?.$el.contains(document.activeElement);
+  listHidden.value = !listHidden.value;
+  localStorage.setItem(LIST_HIDDEN, String(listHidden.value));
+  await nextTick();
+  // What had the focus is hidden now.
+  if (hadFocus) (frame.value ?? listButton.value)?.focus();
+}
+
+async function clickListButton(event: MouseEvent) {
+  await toggleList();
+  // After a click with the mouse, the keys of the match go on working. Someone who
+  // uses the keyboard stays on the button.
+  if (event.detail > 0) focusMatch();
+}
+
+/** Opens a file that the app knows: from its file dialog, or dropped on the window. */
+async function openFile(command: "open_replay" | "open_dropped_replay") {
+  if (opening.value) return;
   let done = false;
   const loading = new Channel<string>((name) => {
     // The result can overtake this message.
@@ -39,8 +76,8 @@ async function openReplay() {
   });
   opening.value = true;
   try {
-    // Asks for the file. The result is its name, or null if none was picked.
-    const name = await invoke<string | null>("open_replay", { loading });
+    // The result is the name of the file, or null if there is none.
+    const name = await invoke<string | null>(command, { loading });
     if (name !== null) showMatch(name, null);
   } catch (error) {
     view.value = { state: "failed", key: null, message: String(error) };
@@ -85,12 +122,36 @@ function focusMatch() {
 <template>
   <header>
     <h1>Rocket Skybox</h1>
-    <button ref="button" type="button" :disabled="opening" @click="openReplay">
+    <!-- On macOS, Tab only reaches buttons with a tabindex, unless a system setting is on. -->
+    <button
+      ref="listButton"
+      type="button"
+      tabindex="0"
+      :title="listKeyName"
+      :aria-keyshortcuts="listKey"
+      @click="clickListButton"
+    >
+      {{ listHidden ? "Show list" : "Hide list" }}
+    </button>
+    <button
+      ref="button"
+      type="button"
+      class="open"
+      tabindex="0"
+      :disabled="opening"
+      @click="openFile('open_replay')"
+    >
       Open replay...
     </button>
   </header>
-  <ReplayLibrary :current="current" :busy="opening" @open="openListed" />
-  <main>
+  <ReplayLibrary
+    v-show="!listHidden"
+    ref="library"
+    :current="current"
+    :busy="opening"
+    @open="openListed"
+  />
+  <main :class="{ wide: listHidden }">
     <iframe
       v-if="view.state === 'match'"
       :key="view.url"
@@ -108,7 +169,7 @@ function focusMatch() {
       <p>{{ view.message }}</p>
     </div>
     <div v-else class="message">
-      <p>Pick a replay from the list, or open a replay file.</p>
+      <p>Pick a replay from the list, open a replay file, or drop one here.</p>
       <p class="version" role="status">{{ version }}</p>
     </div>
   </main>
@@ -119,8 +180,12 @@ header {
   display: flex;
   padding: 0.5rem 0.75rem;
   align-items: center;
+  gap: 0.75rem;
   grid-column: 1 / -1;
-  justify-content: space-between;
+}
+
+.open {
+  margin-inline-start: auto;
 }
 
 h1 {
@@ -137,6 +202,10 @@ main {
   min-width: 0;
   min-height: 0;
   grid-template-rows: minmax(0, 1fr);
+}
+
+.wide {
+  grid-column: 1 / -1;
 }
 
 iframe {

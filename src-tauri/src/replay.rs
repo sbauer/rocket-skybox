@@ -3,14 +3,14 @@
 use std::{
     ffi::OsStr,
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
     process,
     sync::{Mutex, PoisonError},
     time::{Duration, SystemTime},
 };
 
 use tauri::{
-    Manager, Runtime, UriSchemeContext, WebviewWindow,
+    Emitter, Manager, Runtime, UriSchemeContext, WebviewWindow, Window,
     async_runtime::spawn_blocking,
     http::{Request, Response, StatusCode, header},
     ipc::Channel,
@@ -27,6 +27,10 @@ pub const SCHEME: &str = "match";
 /// this running copy of the app can change it.
 #[derive(Default)]
 pub struct MatchPage(Mutex<Option<Vec<u8>>>);
+
+/// The file that was last dropped on the window, until it is opened.
+#[derive(Default)]
+pub struct Dropped(Mutex<Option<PathBuf>>);
 
 /// Only an app that ends while `rocket` runs leaves a folder behind. After this
 /// time, `rocket` is surely done with it.
@@ -54,19 +58,75 @@ pub async fn open_replay<R: Runtime>(
             return Ok(None);
         };
         let replay = file.into_path().map_err(|error| error.to_string())?;
-        let name = replay
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        loading
-            .send(name.clone())
-            .map_err(|error| error.to_string())?;
-        open(&window, &replay)?;
-        Ok(Some(name))
+        open_named(&window, &replay, &loading).map(Some)
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+/// Remembers the first replay of the files dropped on the window, and tells the window
+/// to open it with `open_dropped_replay`.
+pub fn drop_files<R: Runtime>(window: &Window<R>, files: &[PathBuf]) {
+    // Without a replay, the command says what is wrong with the first file.
+    let Some(file) = files.iter().find(|file| is_replay(file)).or(files.first()) else {
+        return;
+    };
+    let state = window.state::<Dropped>();
+    *state.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(file.clone());
+    // The window learns that there is a file, but not which one.
+    let _ = window.emit_to(window.label(), "replay-dropped", ());
+}
+
+/// Makes the match page of the dropped file, as `open_replay` does for a picked one.
+/// Returns `None` if there is no such file, or if it was opened before.
+///
+/// The caller can't choose the file, for the same reason as in `open_replay`.
+#[tauri::command]
+pub async fn open_dropped_replay<R: Runtime>(
+    window: WebviewWindow<R>,
+    loading: Channel<String>,
+) -> Result<Option<String>, String> {
+    spawn_blocking(move || {
+        let state = window.state::<Dropped>();
+        let file = state
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(file) = file else {
+            return Ok(None);
+        };
+        if !is_replay(&file) {
+            return Err(format!("{} is not a .replay file", file_name(&file)));
+        }
+        open_named(&window, &file, &loading).map(Some)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn is_replay(file: &Path) -> bool {
+    file.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("replay"))
+}
+
+fn file_name(file: &Path) -> String {
+    let name = file.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// Opens a replay and returns its name, which `loading` gets before the work starts.
+fn open_named<R: Runtime>(
+    window: &WebviewWindow<R>,
+    replay: &Path,
+    loading: &Channel<String>,
+) -> Result<String, String> {
+    let name = file_name(replay);
+    loading
+        .send(name.clone())
+        .map_err(|error| error.to_string())?;
+    open(window, replay)?;
+    Ok(name)
 }
 
 /// Makes the match page of a replay, which replaces the one before. A command must
@@ -231,6 +291,16 @@ mod tests {
         remove_leftovers(&folder, Duration::ZERO);
         assert!(is_empty(&folder));
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn only_replay_files_are_opened_when_dropped() {
+        for name in ["/a.replay", "/A.REPLAY", "/ü b.c.replay"] {
+            assert!(is_replay(Path::new(name)), "{name}");
+        }
+        for name in ["/a.txt", "/replay", "/.replay", "/a.replay.zip", "/", ""] {
+            assert!(!is_replay(Path::new(name)), "{name}");
+        }
     }
 
     #[test]

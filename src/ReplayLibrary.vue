@@ -35,6 +35,31 @@ const count = computed(() => {
   return found.value.length === all ? replays : `${found.value.length} of ${replays}`;
 });
 
+// Tab goes to one row only, and the arrow keys to the others: a list can have hundreds.
+const focused = ref<string | null>(null);
+const tabStop = computed(() => {
+  const keys = found.value.map((row) => row.key);
+  return [focused.value, current].find((key) => key !== null && keys.includes(key)) ?? keys[0];
+});
+
+function moveFocus(event: KeyboardEvent) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const buttons = [...(list.value?.querySelectorAll("button") ?? [])];
+  const at = buttons.findIndex((button) => button === document.activeElement);
+  const last = buttons.length - 1;
+  const moves: Record<string, number> = {
+    ArrowUp: Math.max(at - 1, 0),
+    ArrowDown: Math.min(at + 1, last),
+    Home: 0,
+    End: last,
+  };
+  const to = moves[event.key];
+  if (to === undefined) return;
+  // Otherwise, the list scrolls too.
+  event.preventDefault();
+  buttons[to]?.focus();
+}
+
 // The first results are the newest ones.
 watch(
   query,
@@ -116,12 +141,15 @@ function open(row: Row) {
         <button
           ref="chooseButton"
           type="button"
+          tabindex="0"
           :aria-disabled="choosing"
           @click="chooseFolder"
         >
           Choose folder...
         </button>
-        <button type="button" :aria-disabled="loading" @click="refresh">Refresh</button>
+        <button type="button" tabindex="0" :aria-disabled="loading" @click="refresh">
+          Refresh
+        </button>
       </div>
       <p class="status" role="status">
         <template v-if="loading">Loading replays...</template>
@@ -130,15 +158,17 @@ function open(row: Row) {
       <p v-if="chooseError" class="error" role="alert">{{ chooseError }}</p>
     </div>
 
-    <ul v-if="found.length > 0" ref="list" role="list">
+    <ul v-if="found.length > 0" ref="list" role="list" @keydown="moveFocus">
       <li v-for="row in found" :key="row.key">
         <button
           type="button"
           class="replay"
+          :tabindex="row.key === tabStop ? 0 : -1"
           :class="{ unreadable: !row.readable }"
           :aria-current="row.key === current"
           :aria-disabled="busy"
           :title="row.name ? `${row.name}\n${row.file}` : row.file"
+          @focus="focused = row.key"
           @click="open(row)"
         >
           <span class="line">
@@ -163,7 +193,13 @@ function open(row: Row) {
     <div v-else-if="problem" class="message" role="alert">
       <h2>{{ problem.title }}</h2>
       <p>{{ problem.message }}</p>
-      <button v-if="problem.folder" type="button" :aria-disabled="choosing" @click="chooseFolder">
+      <button
+        v-if="problem.folder"
+        type="button"
+        tabindex="0"
+        :aria-disabled="choosing"
+        @click="chooseFolder"
+      >
         Choose folder...
       </button>
     </div>

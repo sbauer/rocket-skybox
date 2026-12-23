@@ -31,7 +31,10 @@ test("the window has only the permissions the app uses", () => {
   expect(capability.windows).toEqual(["main"]);
   expect(capability.permissions).toEqual([
     "core:app:allow-version",
+    // To hear about a dropped file. The command that opens it takes no path.
+    "core:event:allow-listen",
     "allow-open-replay",
+    "allow-open-dropped-replay",
     // These take no folder, and no path that is not in the library's list.
     "allow-list-replays",
     "allow-choose-replay-folder",

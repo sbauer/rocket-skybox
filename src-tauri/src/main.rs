@@ -5,6 +5,9 @@ mod library;
 mod replay;
 mod rocket;
 
+use tauri::{DragDropEvent, WindowEvent};
+use tauri_plugin_window_state::StateFlags;
+
 fn main() {
     set_up(tauri::Builder::default())
         .run(context())
@@ -13,13 +16,26 @@ fn main() {
 
 /// Adds everything the window can use. `capabilities/main.json` says what of it is allowed.
 fn set_up<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
+    let window_state = tauri_plugin_window_state::Builder::new()
+        .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED);
+    let shortcut = tauri::plugin::Builder::<R>::new("shortcut")
+        .js_init_script_on_all_frames(include_str!("shortcut.js"));
     builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(window_state.build())
+        .plugin(shortcut.build())
+        .on_window_event(|window, event| {
+            if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
+                replay::drop_files(window, paths);
+            }
+        })
         .manage(library::Library::default())
         .manage(replay::MatchPage::default())
+        .manage(replay::Dropped::default())
         .register_uri_scheme_protocol(replay::SCHEME, replay::serve_page)
         .invoke_handler(tauri::generate_handler![
             replay::open_replay,
+            replay::open_dropped_replay,
             library::list_replays,
             library::choose_replay_folder,
             library::open_listed_replay,
@@ -52,6 +68,8 @@ mod tests {
         test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder},
         webview::InvokeRequest,
     };
+
+    use crate::replay;
 
     /// The app with its window. Its configuration folder is `folder`, if there is one.
     fn start(folder: Option<&str>) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
@@ -100,6 +118,40 @@ mod tests {
         // It stops at the missing channel, before it would show the dialog.
         let error = call_from_window("open_replay").unwrap_err().to_string();
         assert!(error.contains("missing required key loading"), "{error}");
+    }
+
+    #[test]
+    fn window_can_open_only_dropped_replays() {
+        let folder = super::test_folder("dropped");
+        let window = start(None).1;
+        // A caller can't choose the file.
+        let args = json!({ "loading": "__CHANNEL__:1", "path": "/a.replay", "file": "/a.replay" });
+        let open = || call(&window, "open_dropped_replay", args.clone());
+        assert_eq!(open().unwrap(), Value::Null);
+
+        let replay = folder.join("dropped.replay");
+        fs::write(&replay, "not a replay").unwrap();
+        let drop = |paths: &[_]| replay::drop_files(&window.as_ref().window(), paths);
+        drop(&[folder.join("notes.txt"), replay]);
+        // This error is from `rocket`, so the file was opened.
+        let error = open().unwrap_err().to_string();
+        assert!(error.contains("header data"), "{error}");
+        // Each drop opens only once.
+        assert_eq!(open().unwrap(), Value::Null);
+
+        drop(&[folder.join("notes.txt")]);
+        assert_eq!(open().unwrap_err(), "notes.txt is not a .replay file");
+        // Such as text from another program.
+        drop(&[]);
+        assert_eq!(open().unwrap(), Value::Null);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn window_can_listen_for_dropped_files() {
+        let args = json!({ "event": "replay-dropped", "target": { "kind": "Any" }, "handler": 1 });
+        let window = start(None).1;
+        assert!(call(&window, "plugin:event|listen", args).is_ok());
     }
 
     #[test]
@@ -159,6 +211,8 @@ mod tests {
             "plugin:app|name",
             "plugin:window|close",
             "plugin:event|emit",
+            "plugin:window-state|restore_state",
+            "plugin:window-state|save_window_state",
             "plugin:dialog|open",
             "plugin:dialog|save",
             "plugin:dialog|message",

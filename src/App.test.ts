@@ -1,4 +1,5 @@
 import type { Channel } from "@tauri-apps/api/core";
+import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { afterEach, expect, test } from "vitest";
@@ -7,6 +8,7 @@ import type { LibraryReplay } from "./library";
 
 enableAutoUnmount(afterEach);
 afterEach(clearMocks);
+afterEach(() => localStorage.clear());
 
 const listed: LibraryReplay = {
   position: 1,
@@ -30,14 +32,15 @@ async function versionLine(handler: () => unknown) {
     if (command === "list_replays") return { directory: "/d", replays: [] };
     expect(command).toBe("plugin:app|version");
     return handler();
-  });
+  }, { shouldMockEvents: true });
   const wrapper = mount(App);
   await flushPromises();
   return wrapper.get("main [role=status]");
 }
 
-/** One use of the button, or one click in the list. The test says what the app answers, and when. */
+/** One use of the button, one dropped file, or one click in the list. The test says what the app answers, and when. */
 interface Opening {
+  command: string;
   loading: (name: string) => void;
   finish: (name: string | null) => Promise<void>;
   fail: (message: string) => Promise<void>;
@@ -55,19 +58,24 @@ async function start(system = "macos", replays = [listed]) {
     if (command === "plugin:app|version") return "1.2.3";
     const { loading, ...others } = payload as { loading: Channel<string> };
     if (command === "open_listed_replay") expect(payload).toEqual({ path: listed.path });
-    else expect([command, others]).toEqual(["open_replay", {}]);
+    else {
+      expect(["open_replay", "open_dropped_replay"]).toContain(command);
+      // The window never says which file.
+      expect(others).toEqual({});
+    }
     return new Promise((resolve, reject) => {
       openings.push({
+        command,
         loading: (name) => loading.onmessage(name),
         finish: (name) => settle(() => resolve(name)),
         fail: (message) => settle(() => reject(message)),
       });
     });
-  });
+  }, { shouldMockEvents: true });
   mockConvertFileSrc(system);
   const wrapper = mount(App, { attachTo: document.body });
   await flushPromises();
-  const button = wrapper.get("header button");
+  const button = wrapper.get("header .open");
   const row = wrapper.get<HTMLElement>("li button");
   async function open(from = button): Promise<Opening> {
     const before = openings.length;
@@ -244,4 +252,93 @@ test("only the selected one of two replays with the same path is marked", async 
   expect(marked()).toEqual(["false", "true"]);
   await opening.fail("The path of this replay has unreadable characters");
   expect(marked()).toEqual(["false", "true"]);
+});
+
+test("a dropped file opens like a picked one", async () => {
+  const { wrapper, row, open, openings } = await start();
+  await emit("replay-dropped");
+  await flushPromises();
+  expect(openings.map(({ command }) => command)).toEqual(["open_dropped_replay"]);
+  openings[0]!.loading("<b>é</b>.replay");
+  await flushPromises();
+  expect(wrapper.get("main [role=status]").text()).toBe("Loading <b>é</b>.replay");
+  await openings[0]!.finish("<b>é</b>.replay");
+  const frame = wrapper.get("iframe");
+  expect(frame.attributes("title")).toBe("Match <b>é</b>.replay");
+  expect(document.activeElement).toBe(frame.element);
+
+  // While another replay is being opened, a drop does nothing.
+  const listedOne = await open(row);
+  await emit("replay-dropped");
+  await flushPromises();
+  expect(openings).toHaveLength(2);
+  await listedOne.finish(null);
+
+  await emit("replay-dropped");
+  await flushPromises();
+  await openings[2]!.fail("<b>notes</b>.txt is not a .replay file");
+  expect(wrapper.get("[role=alert]").text()).toContain("<b>notes</b>.txt is not a .replay file");
+});
+
+/** What `shortcut.js` sends, from the window or from the match. */
+async function pressShortcut(data: unknown = "toggle-list") {
+  dispatchEvent(new MessageEvent("message", { data }));
+  await flushPromises();
+}
+
+test("the list hides and shows, and the app remembers it", async () => {
+  const { wrapper, row } = await start();
+  const button = wrapper.get("header button");
+  const list = wrapper.get<HTMLElement>(".library");
+  expect(button.text()).toBe("Hide list");
+  await wrapper.get("input").setValue("sovereign");
+
+  await button.trigger("click");
+  expect(button.text()).toBe("Show list");
+  expect(list.isVisible()).toBe(false);
+  expect(wrapper.get("main").classes()).toContain("wide");
+  await pressShortcut();
+  expect(list.isVisible()).toBe(true);
+  // The same list as before, with its search.
+  expect(wrapper.get("li button").element).toBe(row.element);
+  expect(wrapper.get("input").element.value).toBe("sovereign");
+  // The match page can send anything.
+  for (const data of [null, "toggle", { type: "toggle-list" }]) await pressShortcut(data);
+  expect(list.isVisible()).toBe(true);
+
+  await pressShortcut();
+  wrapper.unmount();
+  const next = await start();
+  expect(next.wrapper.get(".library").isVisible()).toBe(false);
+  expect(next.wrapper.get("header button").text()).toBe("Show list");
+  await pressShortcut();
+  next.wrapper.unmount();
+  expect((await start()).wrapper.get(".library").isVisible()).toBe(true);
+});
+
+test("hiding the list keeps the focus where it can be used", async () => {
+  const { wrapper, row, open } = await start();
+  const button = wrapper.get<HTMLElement>("header button");
+  row.element.focus();
+  await pressShortcut();
+  expect(document.activeElement).toBe(button.element);
+  await pressShortcut();
+
+  await (await open(row)).finish(null);
+  const frame = wrapper.get("iframe").element;
+  // The keys of the match go on working after the shortcut and after the mouse.
+  await pressShortcut();
+  expect(document.activeElement).toBe(frame);
+  button.element.focus();
+  await button.trigger("click", { detail: 1 });
+  expect(document.activeElement).toBe(frame);
+  // With the keyboard, the button can be used again.
+  button.element.focus();
+  await button.trigger("click", { detail: 0 });
+  expect(document.activeElement).toBe(button.element);
+
+  await pressShortcut();
+  wrapper.get<HTMLElement>("input").element.focus();
+  await pressShortcut();
+  expect(document.activeElement).toBe(frame);
 });
