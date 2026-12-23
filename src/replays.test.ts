@@ -68,10 +68,10 @@ test("shows what is known", () => {
 });
 
 test("cuts texts that are far too long", () => {
-  const { name, title, text } = row({ name: "x".repeat(1e6), map: "y".repeat(1e6) });
+  const { name, title, texts } = row({ name: "x".repeat(1e6), map: "y".repeat(1e6) });
   expect(name).toHaveLength(200);
   expect(title).toHaveLength(200);
-  expect(text.length).toBeLessThan(1000);
+  expect(texts.join().length).toBeLessThan(1000);
 });
 
 const rows = [
@@ -189,6 +189,20 @@ test("a day is not found in the month of the ISO date", () => {
   // Also when no replay is from that day.
   expect(search([fifth!], "Dec 12, 2026", "en-US")).toEqual([]);
   expect(search([fifth!, twelfth!], "2026-12-05", "en-US")).toEqual([fifth]);
+});
+
+// The short form in German is 05.12.2026.
+test.each([
+  ["de-DE", "12. Dezember 2026"],
+  ["de-DE", "Dezember 12"],
+  ["fi-FI", "12. joulukuuta"],
+  ["en-GB", "December 12"],
+])("a day is not found in the month beside its name in %s by %j", (locale, query) => {
+  const [fifth, twelfth] = ["05", "12"].map((day) =>
+    toRow(replay({ date: `2026-12-${day} 20-05-00` }), locale),
+  );
+  expect(search([fifth!, twelfth!], query, locale)).toEqual([twelfth]);
+  expect(search([fifth!], query, locale)).toEqual([]);
 });
 
 test("a day in other digits is not found in the year", () => {

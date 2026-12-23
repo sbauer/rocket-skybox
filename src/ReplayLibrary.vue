@@ -6,7 +6,7 @@ import { search, toRows, type Row } from "./replays";
 
 // Names and messages come from files of other people, so show them only as text.
 const { current = null, busy } = defineProps<{
-  /** The path of the replay beside the list. */
+  /** The key of the row whose replay is beside the list. */
   current?: string | null;
   /** Whether a replay is being opened. Only one can be at a time. */
   busy: boolean;
@@ -124,7 +124,7 @@ function open(row: Row) {
           type="button"
           class="replay"
           :class="{ unreadable: !row.readable }"
-          :aria-current="row.path === current"
+          :aria-current="row.key === current"
           :aria-disabled="busy"
           :title="row.name ? `${row.name}\n${row.file}` : row.file"
           @click="open(row)"

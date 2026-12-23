@@ -48,10 +48,10 @@ async function settle(answer: () => void) {
   await flushPromises();
 }
 
-async function start(system = "macos") {
+async function start(system = "macos", replays = [listed]) {
   const openings: Opening[] = [];
   mockIPC((command, payload) => {
-    if (command === "list_replays") return { directory: "/d", replays: [listed] };
+    if (command === "list_replays") return { directory: "/d", replays };
     if (command === "plugin:app|version") return "1.2.3";
     const { loading, ...others } = payload as { loading: Channel<string> };
     if (command === "open_listed_replay") expect(payload).toEqual({ path: listed.path });
@@ -234,4 +234,14 @@ test("a file that can't be opened doesn't take the focus from the search", async
   input.focus();
   await opening.fail("failed");
   expect(document.activeElement).toBe(input);
+});
+
+test("only the selected one of two replays with the same path is marked", async () => {
+  const { wrapper, open } = await start("macos", [listed, { ...listed, position: 2 }]);
+  const rows = wrapper.findAll("li button");
+  const marked = () => rows.map((row) => row.attributes("aria-current"));
+  const opening = await open(rows[1]);
+  expect(marked()).toEqual(["false", "true"]);
+  await opening.fail("The path of this replay has unreadable characters");
+  expect(marked()).toEqual(["false", "true"]);
 });

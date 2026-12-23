@@ -7,16 +7,16 @@ import ReplayLibrary from "./ReplayLibrary.vue";
 import type { Row } from "./replays";
 
 // Names and messages come from files of other people, so show them only as text.
-// `path` is that of a replay from the list, and null for one from the file dialog.
+// `key` is that of the row in the list, and null for a replay from the file dialog.
 type View =
-  | { state: "start"; path: null }
-  | { state: "loading"; path: string | null; name: string }
-  | { state: "match"; path: string | null; name: string; url: string }
-  | { state: "failed"; path: string | null; message: string };
+  | { state: "start"; key: null }
+  | { state: "loading"; key: string | null; name: string }
+  | { state: "match"; key: string | null; name: string; url: string }
+  | { state: "failed"; key: string | null; message: string };
 
 const version = ref("");
-const view = ref<View>({ state: "start", path: null });
-const path = computed(() => view.value.path);
+const view = ref<View>({ state: "start", key: null });
+const current = computed(() => view.value.key);
 // Only one replay can be opened at a time, because there is only one match page.
 const opening = ref(false);
 const button = useTemplateRef("button");
@@ -35,7 +35,7 @@ async function openReplay() {
   let done = false;
   const loading = new Channel<string>((name) => {
     // The result can overtake this message.
-    if (!done) view.value = { state: "loading", path: null, name };
+    if (!done) view.value = { state: "loading", key: null, name };
   });
   opening.value = true;
   try {
@@ -43,7 +43,7 @@ async function openReplay() {
     const name = await invoke<string | null>("open_replay", { loading });
     if (name !== null) showMatch(name, null);
   } catch (error) {
-    view.value = { state: "failed", path: null, message: String(error) };
+    view.value = { state: "failed", key: null, message: String(error) };
   }
   done = true;
   opening.value = false;
@@ -53,26 +53,26 @@ async function openReplay() {
   else if (document.activeElement === document.body) button.value?.focus();
 }
 
-async function openListed({ path, name, title }: Row) {
+async function openListed({ key, path, name, title }: Row) {
   if (opening.value) return;
   opening.value = true;
-  view.value = { state: "loading", path, name: name ?? title };
+  view.value = { state: "loading", key, name: name ?? title };
   try {
     await openListedReplay(path);
-    showMatch(name ?? title, path);
+    showMatch(name ?? title, key);
   } catch (error) {
-    view.value = { state: "failed", path, message: String(error) };
+    view.value = { state: "failed", key, message: String(error) };
   }
   opening.value = false;
   await nextTick();
   focusMatch();
 }
 
-function showMatch(name: string, path: string | null) {
+function showMatch(name: string, key: string | null) {
   matches += 1;
   // The app ignores the number, but a new address always loads the new page.
   const url = convertFileSrc(String(matches), "match");
-  view.value = { state: "match", path, name, url };
+  view.value = { state: "match", key, name, url };
 }
 
 /** The keys of the match only work while it has the focus. */
@@ -89,7 +89,7 @@ function focusMatch() {
       Open replay...
     </button>
   </header>
-  <ReplayLibrary :current="path" :busy="opening" @open="openListed" />
+  <ReplayLibrary :current="current" :busy="opening" @open="openListed" />
   <main>
     <iframe
       v-if="view.state === 'match'"

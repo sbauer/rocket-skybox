@@ -132,9 +132,9 @@ test("an unreadable replay stays in the list and can be tried", async () => {
   expect(wrapper.emitted("open")).toHaveLength(1);
 });
 
-test("marks the current replay, and opens none while another one is opened", async () => {
-  const { wrapper, list } = start({ busy: true, current: "/d/2.replay" });
-  await list([readable(1), readable(2)]);
+test("marks only the current replay, and opens none while another one is opened", async () => {
+  const { wrapper, list } = start({ busy: true, current: "2 /d/1.replay" });
+  await list([readable(1), readable(2, { path: "/d/1.replay" })]);
   const rows = wrapper.findAll("li button");
   expect(rows.map((row) => row.attributes("aria-current"))).toEqual(["false", "true"]);
   await rows[0]!.trigger("click");
