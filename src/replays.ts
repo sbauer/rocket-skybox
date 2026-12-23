@@ -129,10 +129,12 @@ function plain(text: string): string {
   return (
     text
       .normalize("NFKD")
-      .replace(/[\p{M}\p{Cf}]/gu, "")
+      // Only accents. Other marks are part of the letters, as the vowels in Thai.
+      .replace(/[\u0300-\u036f\p{Cf}]/gu, "")
       .replace(/\s+/g, " ")
-      // Some languages write "5. 12. 2026". It stays one word, so the order counts.
-      .replace(/(?<=\p{Nd}\.) (?=\p{Nd})/gu, "")
+      // Some languages write "5. 12. 2026". It stays one word, so the order counts. A time
+      // such as 21:14 or 21.14 after a period is not a part of it.
+      .replace(/(?<=\p{Nd}\.) (?=\p{Nd}{1,2}\.(?!\p{Nd})|\p{Nd}{4}(?!\p{Nd}))/gu, "")
       .toLowerCase()
   );
 }

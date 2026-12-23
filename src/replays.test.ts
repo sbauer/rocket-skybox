@@ -101,6 +101,7 @@ test.each([
   // Name, without case and accents.
   ["FORBIDDEN", [1]],
   ["förb", [1]],
+  ["fo\u0308rb", [1]],
   ["<b>", [1]],
   // Map, by the name in the list.
   ["beckwith", [2]],
@@ -136,23 +137,47 @@ test.each(["da-DK", "en-GB", "fr-CA"])("a day is not found in the time in %s", (
   expect(search([time, day], "dec 5", locale)).toEqual([time]);
 });
 
-// They differ in order, separators, digits and the time.
-const locales = [
-  "en-US", "en-GB", "en-CA", "es-MX", "de-DE", "da-DK", "fi-FI", "fr-CA", "cs-CZ", "bg-BG",
-  "ko-KR", "zh-TW", "ar-EG", "fa-IR", "th-TH",
-];
+// They differ in order, separators, digits, letters, calendars and the time.
+const locales = `af am ar ar-EG az be bg bn bs ca cs cy da de el en-AU en-CA en-GB en-IN en-US es
+  es-MX es-US et eu fa fi fil fr fr-CA fr-CH ga gl gu he hi hr hu hy id is it ja ka kk km kn ko ky
+  lo lt lv mk ml mn mr ms my nb ne nl pa pl ps pt-BR pt-PT ro ru si sk sl sq sr sv sw ta te th tr
+  uk ur uz vi yo zh-CN zh-TW zu`.split(/\s+/);
 
 test.each(locales)("finds only this day and time as shown in %s", (locale) => {
-  // With days, months, hours and minutes that are the same numbers, and a map with an h.
-  const dates = ["05-12", "12-05", "12-12", "12-15", "12-20", "12-25"].flatMap((day) =>
-    ["05-12", "08-14", "18-14", "20-08", "20-14", "20-20"].map((time) => `2026-${day} ${time}-00`),
+  // Every month, with days, hours and minutes that are the same numbers.
+  const months = Array.from({ length: 12 }, (_, month) => String(month + 1).padStart(2, "0"));
+  const dates = months.flatMap((month) =>
+    ["05 05-12", "05 20-08", "12 08-14", "12 12-12"].map((time) => `2026-${month}-${time}-00`),
   );
   const all = dates.map((date) => toRow(replay({ date }), locale));
-  for (const row of all) {
-    expect(search(all, row.details[0]!, locale)).toEqual([row]);
+  const format = (date: string, options: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" }).format(parseDate(date)!);
+  for (const [index, row] of all.entries()) {
+    const [day, longDay, time] = [
+      format(dates[index]!, { dateStyle: "medium" }),
+      format(dates[index]!, { dateStyle: "long" }),
+      format(dates[index]!, { timeStyle: "short" }),
+    ];
+    expect(row.details[0]).toBe(`${day}, ${time}`);
     const others = all.filter((other) => other !== row);
-    expect(search(others, row.details[0]!, locale)).toEqual([]);
+    for (const query of [`${day}, ${time}`, `${day} ${time}`, `${longDay} ${time}`]) {
+      expect(search(all, query, locale), query).toEqual([row]);
+      expect(search(others, query, locale), query).toEqual([]);
+    }
   }
+});
+
+test.each([
+  ["de-DE", "5.12. 21:14"],
+  ["de-DE", "5. 21:14"],
+  ["da-DK", "5. 21.14"],
+  ["cs-CZ", "5.12.2026 21:14"],
+  ["ko-KR", "2026. 12. 5"],
+])("a time after a period is a word of its own in %s: %j", (locale, query) => {
+  const [wanted, ...others] = ["12-05", "12-06", "11-06"].map((day) =>
+    toRow(replay({ date: `2026-${day} 21-14-00` }), locale),
+  );
+  expect(search([wanted!, ...others], query, locale)).toEqual([wanted]);
 });
 
 test.each([
