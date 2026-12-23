@@ -239,3 +239,41 @@ test("a new folder starts without the old list and search", async () => {
   // The focused button is gone, so the other one has the focus.
   expect(document.activeElement).toBe(choose.element);
 });
+
+// The app can finish the old list just before the new call, and it arrives late.
+test.each(["before", "after"])("an old list that arrives %s the new one is ignored", async (when) => {
+  const { wrapper, calls, choose, status, titles } = start();
+  await choose.trigger("click");
+  await calls[1]!.answer(true);
+  const old = () => calls[0]!.answer({ directory: "/old", replays: [readable(1), readable(2)] });
+  const list = () => calls[2]!.answer({ directory: "/new", replays: [readable(3)] });
+
+  if (when === "before") {
+    await old();
+    expect(status()).toBe("Loading replays...");
+    expect(titles()).toEqual([]);
+  }
+  await list();
+  if (when === "after") await old();
+  expect(status()).toBe("1 replay in new");
+  await wrapper.get("li button").trigger("click");
+  expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/3.replay" }]]);
+});
+
+test("an old error doesn't replace the new list", async () => {
+  const { wrapper, calls, choose, status } = start();
+  await choose.trigger("click");
+  await calls[1]!.answer(true);
+  await calls[2]!.answer({ directory: "/new", replays: [readable(1)] });
+  await calls[0]!.fail({ kind: "folder", message: "gone" });
+  expect(status()).toBe("1 replay in new");
+  expect(wrapper.find("[role=alert]").exists()).toBe(false);
+});
+
+test("asks again when the app dropped the last call", async () => {
+  const { calls, list, status } = start();
+  await calls[0]!.fail({ kind: "outdated", message: "A newer list was started" });
+  expect(calls).toHaveLength(2);
+  await list([readable(1)]);
+  expect(status()).toBe("1 replay in Demos");
+});

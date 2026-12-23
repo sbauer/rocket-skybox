@@ -34,17 +34,24 @@ const count = computed(() => {
   return found.value.length === all ? replays : `${found.value.length} of ${replays}`;
 });
 
+let loads = 0;
 void load();
 
 async function load() {
+  // Only the last call counts. An older one can still end well after it, because the
+  // app may have finished that list just before the new call.
+  const number = ++loads;
   loading.value = true;
   try {
-    library.value = await listReplays();
+    const newLibrary = await listReplays();
+    if (number !== loads) return;
+    library.value = newLibrary;
     problem.value = null;
   } catch (error) {
+    if (number !== loads) return;
     const newProblem = explain(error);
-    // A newer call is still loading, and only that one counts.
-    if (newProblem === null) return;
+    // The app got the calls in another order, and dropped this one.
+    if (newProblem === null) return load();
     library.value = null;
     problem.value = newProblem;
   }

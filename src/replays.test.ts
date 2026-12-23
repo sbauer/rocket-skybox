@@ -127,3 +127,18 @@ test.each([
 ])("searching for %j finds %j", (query, expected) => {
   expect(search(rows, query).map((found) => found.key)).toEqual(expected);
 });
+
+// These write the time as 20.58, 20:58 and 20 h 58.
+test.each(["da-DK", "en-GB", "fr-CA"])("a day is not found in the time in %s", (locale) => {
+  const time = toRow(replay({ date: "2026-12-05 20-58-20" }), locale);
+  const day = toRow(replay({ date: "2026-12-20 21-14-00" }), locale);
+  expect(search([time, day], "dec 20")).toEqual([day]);
+  expect(search([time, day], "dec 5")).toEqual([time]);
+});
+
+test("a time can be searched as it is shown", () => {
+  const danish = toRow(replay({ date: "2026-12-05 20-58-20" }), "da-DK");
+  expect(danish.details[0]).toBe("5. dec. 2026, 20.58");
+  expect(search([danish], "20.58")).toEqual([danish]);
+  expect(search([danish], "20.59")).toEqual([]);
+});
