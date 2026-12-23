@@ -153,6 +153,30 @@ test("searches, and says when nothing is found", async () => {
   expect(wrapper.get(".message").text()).toContain("Nothing found");
 });
 
+test("a search starts at the top of the list, and a refresh stays where it is", async () => {
+  const { wrapper, list, refresh } = start();
+  const replays = Array.from({ length: 50 }, (_, index) => readable(index + 1));
+  await list(replays);
+  const scrolled = wrapper.get("ul").element;
+  scrolled.scrollTop = 500;
+  await refresh.trigger("click");
+  await list(replays);
+  expect(scrolled.scrollTop).toBe(500);
+  await wrapper.get("input").setValue("beckwith");
+  expect(scrolled.scrollTop).toBe(0);
+});
+
+test("refreshing removes an old error of choosing a folder", async () => {
+  const { wrapper, calls, choose, refresh, list } = start();
+  await list([readable(1)]);
+  await choose.trigger("click");
+  await calls.at(-1)!.fail("The folder could not be remembered");
+  expect(wrapper.find(".error").exists()).toBe(true);
+  await refresh.trigger("click");
+  await list([readable(1)]);
+  expect(wrapper.find(".error").exists()).toBe(false);
+});
+
 test("500 replays are all there, and can be searched", async () => {
   const { wrapper, list, status, titles } = start();
   await list(Array.from({ length: 500 }, (_, index) => readable(index + 1)));

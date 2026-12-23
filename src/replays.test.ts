@@ -298,6 +298,18 @@ test.each(["ΑΥΓΟΥ", "ΑΥΓΟΥΣ", "αυγους", "ΑΥΓΟΥΣΤ", "Αυ
   },
 );
 
+test.each([
+  ["en-US", "9:14pm"],
+  ["en-US", "dec. 20"],
+  ["en-US", "dec. 20 9:14pm"],
+  ["fr-CA", "21h14"],
+])("finds the day and time in %s by %j too", (locale, query) => {
+  const [wanted, ...others] = ["12-20 21-14", "12-05 09-14", "12-05 20-20"].map((time) =>
+    toRow(replay({ date: `2026-${time}-00` }), locale),
+  );
+  expect(search([wanted!, ...others], query, locale)).toEqual([wanted]);
+});
+
 test("keys stay the same in another list, and are unique for replays with the same path", () => {
   const same = { path: "/d/same.replay" };
   const before = [replay(), replay({ ...same, position: 2 }), replay({ ...same, position: 3 })];

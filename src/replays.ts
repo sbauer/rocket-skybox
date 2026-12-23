@@ -135,7 +135,7 @@ function plain(text: string): string {
       .replace(/\s+/g, " ")
       // Some languages write "5. 12. 2026". It stays one word, so the order counts. A time
       // such as 21:14 or 21.14 after a period is not a part of it.
-      .replace(/(?<=\d\.) (?=\d+(?!\d|[:.]\d))/g, "")
+      .replace(/(\d\.) (?=\d+(?!\d|[:.]\d))/g, "$1")
       .toLowerCase()
       // The capital of the Turkish ı is I, which becomes i.
       .replaceAll("ı", "i")
@@ -211,7 +211,7 @@ function shown(key: string, length: number, text: (index: number) => string): st
 /** Whether the text has this phrase, and not as a part of longer numbers, as 8:58 in 18:58. */
 function contains(text: string, phrase: string): boolean {
   if (!text.includes(phrase)) return false;
-  return new RegExp(`(?<!\\d)${literal(phrase)}(?!\\d)`, "u").test(text);
+  return new RegExp(`(?:^|\\D)${literal(phrase)}(?!\\d)`, "u").test(text);
 }
 
 /** Looks at one of the texts of a row, and at its clock time and ISO day. */
@@ -223,16 +223,19 @@ function wordTest(word: string): Test {
   // It can be typed with or without a zero, whatever the list shows.
   const short = /^0?(\d{1,2})\.?$/.exec(word);
   if (short !== null) {
-    const number = new RegExp(`(?<!\\d)0?${short[1]}(?!\\d)`, "u");
+    const number = new RegExp(`(?:^|\\D)0?${short[1]}(?!\\d)`, "u");
     return (text) => number.test(text);
   }
   if (/^\d/.test(word)) {
     // So that "5.12.2026" doesn't find the 25th.
-    const start = new RegExp(`(?<!\\d)0?${literal(word.replace(/^0(?=\d)/, ""))}`, "u");
+    const start = new RegExp(`(?:^|\\D)0?${literal(word.replace(/^0(?=\d)/, ""))}`, "u");
+    // A time can be typed without its spaces, as 9:14pm.
     return (text, { clock, isoDay }) =>
-      start.test(text) || start.test(clock) || isoDay.startsWith(word);
+      start.test(text) || start.test(clock.replaceAll(" ", "")) || isoDay.startsWith(word);
   }
-  return (text, { clock }) => text.includes(word) || clock.includes(word);
+  // "dec." is a short form of "december".
+  const letters = word.replace(/\.$/, "");
+  return (text, { clock }) => text.includes(letters) || clock.includes(letters);
 }
 
 /** For a regular expression that finds exactly this text. */

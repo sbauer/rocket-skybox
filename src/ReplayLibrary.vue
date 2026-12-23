@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, useTemplateRef } from "vue";
+import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from "vue";
 import { chooseReplayFolder, listReplays, type Library } from "./library";
 import { explain, type Problem } from "./problems";
 import { search, toRows, type Row } from "./replays";
@@ -20,19 +20,29 @@ const loading = ref(false);
 const choosing = ref(false);
 const query = ref("");
 const chooseButton = useTemplateRef("chooseButton");
+const list = useTemplateRef("list");
 
 const rows = computed(() => toRows(library.value?.replays ?? []));
 const found = computed(() => search(rows.value, query.value));
 const folder = computed(() => {
   const path = library.value?.directory ?? "";
   // The last part, on every system. A drive such as `C:\` has none.
-  return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 });
 const count = computed(() => {
   const all = rows.value.length;
   const replays = all === 1 ? "1 replay" : `${all} replays`;
   return found.value.length === all ? replays : `${found.value.length} of ${replays}`;
 });
+
+// The first results are the newest ones.
+watch(
+  query,
+  () => {
+    if (list.value) list.value.scrollTop = 0;
+  },
+  { flush: "post" },
+);
 
 let loads = 0;
 void load();
@@ -60,7 +70,9 @@ async function load() {
 
 // These buttons keep the focus while they can't be used, so they are not `disabled`.
 function refresh() {
-  if (!loading.value) void load();
+  if (loading.value) return;
+  chooseError.value = "";
+  void load();
 }
 
 async function chooseFolder() {
@@ -118,7 +130,7 @@ function open(row: Row) {
       <p v-if="chooseError" class="error" role="alert">{{ chooseError }}</p>
     </div>
 
-    <ul v-if="found.length > 0" role="list">
+    <ul v-if="found.length > 0" ref="list" role="list">
       <li v-for="row in found" :key="row.key">
         <button
           type="button"
