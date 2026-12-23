@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.png" alt="Rocket Skybox" width="640">
+</p>
+
 # Rocket Skybox
 
 A desktop app to watch Rocket League replays in 2D and 3D.

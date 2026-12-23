@@ -18,7 +18,8 @@ Repository-specific guidelines for working on `rocket-skybox`. The plan and the 
 | `src-tauri/binaries/` | The built `rocket` program (not committed). |
 | `src-tauri/tauri.conf.json` | Window, content security policy and packaging. |
 | `src-tauri/capabilities/main.json` | What the window may ask the app to do. |
-| `src-tauri/icons/` | Placeholder icon. Made from `icon.svg` with `npx tauri icon`, keeping only the listed sizes. |
+| `assets/` | Brand assets: README banners, GitHub social preview, square icons, favicons, and `app-icon-1024.png`. |
+| `src-tauri/icons/` | Desktop app icons. Made from `assets/app-icon-1024.png` with `npx tauri icon`, keeping only the listed sizes. |
 | `.github/workflows/ci.yml` | Checks and builds on Windows, macOS and Linux. |
 
 The app version is in `src-tauri/Cargo.toml` only. Replays are read by the `rocket` program from [rocket-cli](https://github.com/sbauer/rocket-cli); don't write replay code here.
