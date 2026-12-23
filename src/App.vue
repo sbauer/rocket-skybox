@@ -1,17 +1,23 @@
 <script setup lang="ts">
 import { getVersion } from "@tauri-apps/api/app";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { nextTick, onMounted, ref, useTemplateRef } from "vue";
+import { computed, nextTick, onMounted, ref, useTemplateRef } from "vue";
+import { openListedReplay } from "./library";
+import ReplayLibrary from "./ReplayLibrary.vue";
+import type { Row } from "./replays";
 
 // Names and messages come from files of other people, so show them only as text.
+// `key` is that of the row in the list, and null for a replay from the file dialog.
 type View =
-  | { state: "start" }
-  | { state: "loading"; name: string }
-  | { state: "match"; name: string; url: string }
-  | { state: "failed"; message: string };
+  | { state: "start"; key: null }
+  | { state: "loading"; key: string | null; name: string }
+  | { state: "match"; key: string | null; name: string; url: string }
+  | { state: "failed"; key: string | null; message: string };
 
 const version = ref("");
-const view = ref<View>({ state: "start" });
+const view = ref<View>({ state: "start", key: null });
+const current = computed(() => view.value.key);
+// Only one replay can be opened at a time, because there is only one match page.
 const opening = ref(false);
 const button = useTemplateRef("button");
 const frame = useTemplateRef("frame");
@@ -29,26 +35,50 @@ async function openReplay() {
   let done = false;
   const loading = new Channel<string>((name) => {
     // The result can overtake this message.
-    if (!done) view.value = { state: "loading", name };
+    if (!done) view.value = { state: "loading", key: null, name };
   });
   opening.value = true;
   try {
     // Asks for the file. The result is its name, or null if none was picked.
     const name = await invoke<string | null>("open_replay", { loading });
-    if (name !== null) {
-      matches += 1;
-      // The app ignores the number, but a new address always loads the new page.
-      const url = convertFileSrc(String(matches), "match");
-      view.value = { state: "match", name, url };
-    }
+    if (name !== null) showMatch(name, null);
   } catch (error) {
-    view.value = { state: "failed", message: String(error) };
+    view.value = { state: "failed", key: null, message: String(error) };
   }
   done = true;
   opening.value = false;
-  // The button lost the focus while it was disabled.
   await nextTick();
-  (frame.value ?? button.value)?.focus();
+  if (frame.value) focusMatch();
+  // The button lost the focus while it was disabled, but someone may use the search now.
+  else if (document.activeElement === document.body) button.value?.focus();
+}
+
+async function openListed({ key, path, name, title }: Row) {
+  if (opening.value) return;
+  opening.value = true;
+  view.value = { state: "loading", key, name: name ?? title };
+  try {
+    await openListedReplay(path);
+    showMatch(name ?? title, key);
+  } catch (error) {
+    view.value = { state: "failed", key, message: String(error) };
+  }
+  opening.value = false;
+  await nextTick();
+  focusMatch();
+}
+
+function showMatch(name: string, key: string | null) {
+  matches += 1;
+  // The app ignores the number, but a new address always loads the new page.
+  const url = convertFileSrc(String(matches), "match");
+  view.value = { state: "match", key, name, url };
+}
+
+/** The keys of the match only work while it has the focus. */
+function focusMatch() {
+  // Someone who is typing a search would control the match instead.
+  if (!(document.activeElement instanceof HTMLInputElement)) frame.value?.focus();
 }
 </script>
 
@@ -59,8 +89,8 @@ async function openReplay() {
       Open replay...
     </button>
   </header>
+  <ReplayLibrary :current="current" :busy="opening" @open="openListed" />
   <main>
-    <!-- Its keys only work while it has the focus. -->
     <iframe
       v-if="view.state === 'match'"
       :key="view.url"
@@ -68,7 +98,7 @@ async function openReplay() {
       :src="view.url"
       :title="`Match ${view.name}`"
       sandbox="allow-scripts"
-      @load="frame?.focus()"
+      @load="focusMatch"
     ></iframe>
     <p v-else-if="view.state === 'loading'" class="message" role="status">
       Loading {{ view.name }}
@@ -78,7 +108,7 @@ async function openReplay() {
       <p>{{ view.message }}</p>
     </div>
     <div v-else class="message">
-      <p>Open a replay file to watch the match.</p>
+      <p>Pick a replay from the list, or open a replay file.</p>
       <p class="version" role="status">{{ version }}</p>
     </div>
   </main>
@@ -87,8 +117,9 @@ async function openReplay() {
 <style scoped>
 header {
   display: flex;
-  padding: 0.5rem 1rem;
+  padding: 0.5rem 0.75rem;
   align-items: center;
+  grid-column: 1 / -1;
   justify-content: space-between;
 }
 
@@ -98,19 +129,13 @@ h1 {
 }
 
 h2 {
-  margin: 0;
   font-size: 1.25rem;
-}
-
-button {
-  padding: 0.25rem 0.75rem;
-  font: inherit;
 }
 
 main {
   display: grid;
+  min-width: 0;
   min-height: 0;
-  flex: 1;
   grid-template-rows: minmax(0, 1fr);
 }
 
@@ -133,8 +158,8 @@ iframe {
   white-space: pre-line;
 }
 
-p {
-  margin: 0.5rem 0 0;
+.message p {
+  margin-top: 0.5rem;
 }
 
 .version {

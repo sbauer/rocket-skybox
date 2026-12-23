@@ -1,0 +1,249 @@
+// What the list shows for each replay, and how it is searched. Everything here can
+// come from files of other people, so show it only as text.
+import type { LibraryReplay } from "./library";
+import { mapName } from "./maps";
+
+/** One row of the list. */
+export interface Row {
+  /** Unique in one list, and the same for this replay in the next one. */
+  key: string;
+  /** For `openListedReplay`. */
+  path: string;
+  file: string;
+  /** The map, or the file's name if the replay can't be read. */
+  title: string;
+  /** The name that the player gave the replay, if any. */
+  name: string | null;
+  /** Date and mode, as far as they are known. */
+  details: string[];
+  score: { blue: string; orange: string } | null;
+  readable: boolean;
+  /**
+   * What the search looks at, in the form that `plain` makes: one text with the short form
+   * of the day and one with the long form. The clock time and the day as `2026-12-20` are
+   * apart. So a number in one of them isn't taken for another.
+   */
+  texts: string[];
+  clock: string;
+  isoDay: string;
+}
+
+/** Far more than fits in a row. Replays can contain texts of any length. */
+const MAX_LENGTH = 200;
+
+export function toRows(replays: LibraryReplay[]): Row[] {
+  const seen = new Map<string, number>();
+  return replays.map((replay) => {
+    const row = toRow(replay);
+    // In rare cases, two replays have the same path. The app opens neither.
+    const number = (seen.get(row.path) ?? 0) + 1;
+    seen.set(row.path, number);
+    return { ...row, key: `${number} ${row.path}` };
+  });
+}
+
+export function toRow(replay: LibraryReplay, locale?: string): Row {
+  const { path, file } = replay;
+  const key = path;
+  if (replay.status === "unreadable") {
+    const title = known(file) ?? file;
+    const details = ["Can't be read"];
+    const texts = [plain(title)];
+    const others = { name: null, score: null, readable: false, clock: "", isoDay: "" };
+    return { key, path, file, title, details, texts, ...others };
+  }
+  const map = known(replay.map);
+  const title = map === null ? "Unknown map" : mapName(map);
+  const name = known(replay.name);
+  const date = known(replay.date);
+  const mode = known(replay.match_type);
+  const time = date === null ? null : parseDate(date);
+  const day = time === null ? (date ?? "Unknown date") : formatDay(time, locale);
+  const clock = time === null ? "" : formatClock(time, locale);
+  // Formatted at once, some web views put an "at" between them.
+  const shownDate = clock === "" ? day : `${day}, ${clock}`;
+  const details = mode === null ? [shownDate] : [shownDate, mode];
+  const { blue_score: blue, orange_score: orange } = replay;
+  const score =
+    blue === null && orange === null
+      ? null
+      : { blue: String(blue ?? "?"), orange: String(orange ?? "?") };
+  // With the long form, "December" finds a replay too.
+  const days = time === null ? [day] : [day, formatLongDay(time, locale)];
+  const others = [title, name, mode].map((text) => plain(text ?? ""));
+  const searched = {
+    texts: days.map((day) => [...others, plain(day)].join("\n")),
+    clock: plain(clock),
+    isoDay: time?.toISOString().slice(0, 10) ?? "",
+  };
+  return { key, path, file, title, name, details, score, readable: true, ...searched };
+}
+
+/** Returns null for a text without anything to show. */
+function known(text: string | null): string | null {
+  return text?.slice(0, MAX_LENGTH).trim() || null;
+}
+
+/**
+ * Reads the two formats in replays, `2026-12-20 21-14-00` and the older
+ * `2015-09-28:20-01`. They have no time zone, so the result has the replay's clock
+ * time as UTC. Returns null for anything else, and for days that don't exist.
+ */
+export function parseDate(date: string): Date | null {
+  const match = /^(\d{4}-\d\d-\d\d)[ :](\d\d)-(\d\d)(?:-(\d\d))?$/.exec(date);
+  if (match === null) return null;
+  const [, day, hour, minute, second = "00"] = match;
+  const iso = `${day}T${hour}:${minute}:${second}.000Z`;
+  const time = new Date(iso);
+  // February 30 would become a day in March.
+  return !Number.isNaN(time.getTime()) && time.toISOString() === iso ? time : null;
+}
+
+// Creating these is slow, and the list has hundreds of dates.
+const formats = new Map<string, Intl.DateTimeFormat>();
+
+function format(time: Date, locale: string | undefined, options: Intl.DateTimeFormatOptions) {
+  const key = JSON.stringify([locale, options]);
+  let format = formats.get(key);
+  if (format === undefined) {
+    format = new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" });
+    formats.set(key, format);
+  }
+  return format.format(time);
+}
+
+function formatDay(time: Date, locale?: string): string {
+  return format(time, locale, { dateStyle: "medium" });
+}
+
+function formatLongDay(time: Date, locale?: string): string {
+  return format(time, locale, { dateStyle: "long" });
+}
+
+function formatClock(time: Date, locale?: string): string {
+  return format(time, locale, { timeStyle: "short" });
+}
+
+/** Without case, accents and invisible marks, so that "forbidden" finds "Förbidden". */
+function plain(text: string): string {
+  return (
+    text
+      .normalize("NFKD")
+      // Only accents. Other marks are part of the letters, as the vowels in Thai.
+      .replace(/[\u0300-\u036f\p{Cf}]/gu, "")
+      .replace(/(?!\d)\p{Nd}/gu, asciiDigit)
+      .replace(/\s+/g, " ")
+      // Some languages write "5. 12. 2026". It stays one word, so the order counts. A time
+      // such as 21:14 or 21.14 after a period is not a part of it.
+      .replace(/(\d\.) (?=\d+(?!\d|[:.]\d))/g, "$1")
+      .toLowerCase()
+      // The capital of the Turkish ı is I, which becomes i.
+      .replaceAll("ı", "i")
+      // At the end of a word, the Greek Σ becomes ς, also when the word is only partly typed.
+      .replaceAll("ς", "σ")
+  );
+}
+
+/** Turns a digit such as ٥ into 5. In Unicode, the digits from 0 to 9 follow each other. */
+function asciiDigit(digit: string): string {
+  const code = digit.codePointAt(0)!;
+  let zero = code;
+  while (/\p{Nd}/u.test(String.fromCodePoint(zero - 1))) zero -= 1;
+  return String((code - zero) % 10);
+}
+
+/**
+ * Returns the rows that contain every word of the query, in the same order. A complete day,
+ * short or long, or a time as in the list counts as one word, even with spaces. All words
+ * must fit the same form of the day: "12. Dezember" must not find 05.12.2026, where 12 is
+ * the month. `locale` is the one of the rows.
+ */
+export function search(rows: Row[], query: string, locale?: string): Row[] {
+  const tests: Test[] = [];
+  let rest = plain(query);
+  // Every day and time has a digit, so other searches don't need the lists of them.
+  const hasDigit = /\d/.test(rest);
+  const years = new Set(rows.map((row) => row.isoDay.slice(0, 4)).filter(Boolean));
+  const day = (hasDigit ? [...years] : [])
+    .flatMap((year) => daysOf(year, locale))
+    .find((text) => contains(rest, text));
+  if (day !== undefined) {
+    tests.push((text) => contains(text, day));
+    rest = rest.replace(whole(day), "$1 ");
+  }
+  // In Finnish, 5.12 is a time and also the start of a date. After a day, it is a time.
+  const clock = (hasDigit ? clocks(locale) : []).find(
+    (text) => (day !== undefined || text.includes(" ")) && contains(rest, text),
+  );
+  if (clock !== undefined) {
+    const inText = clock.includes(" ");
+    tests.push((text, row) => row.clock === clock || (inText && contains(text, clock)));
+    rest = rest.replace(whole(clock), "$1 ");
+  }
+  tests.push(...rest.split(/[\s,]+/).filter(Boolean).map(wordTest));
+  return rows.filter((row) => row.texts.some((text) => tests.every((test) => test(text, row))));
+}
+
+const lists = new Map<string, string[]>();
+
+/** Every day of a year, in the short form of the list and in the long one. */
+function daysOf(year: string, locale: string | undefined): string[] {
+  const start = Date.parse(`${year}-01-01T00:00:00Z`);
+  return shown(`${year} ${locale}`, 2 * 366, (index) => {
+    const time = new Date(start + (index % 366) * 86_400_000);
+    return index < 366 ? formatDay(time, locale) : formatLongDay(time, locale);
+  });
+}
+
+/** Every time of a day, as the list shows it. */
+function clocks(locale: string | undefined): string[] {
+  return shown(`${locale}`, 24 * 60, (minute) => formatClock(new Date(minute * 60_000), locale));
+}
+
+/** Makes a list only once, because formatting is slow. */
+function shown(key: string, length: number, text: (index: number) => string): string[] {
+  let list = lists.get(key);
+  if (list === undefined) {
+    list = Array.from({ length }, (_, index) => plain(text(index)));
+    lists.set(key, list);
+  }
+  return list;
+}
+
+function contains(text: string, phrase: string): boolean {
+  return text.includes(phrase) && whole(phrase).test(text);
+}
+
+/** Finds this phrase, but not as a part of longer numbers, as 8:58 in 18:58. */
+function whole(phrase: string): RegExp {
+  return new RegExp(`(^|\\D)${literal(phrase)}(?!\\d)`, "u");
+}
+
+/** Looks at one of the texts of a row, and at its clock time and ISO day. */
+type Test = (text: string, row: Row) => boolean;
+
+function wordTest(word: string): Test {
+  // A short number is mostly a day or a month, and some languages put a period after it.
+  // "dec 20" must not find all of December because of the 20 in 2026 or in 20:58.
+  // It can be typed with or without a zero, whatever the list shows.
+  const short = /^0?(\d{1,2})\.?$/.exec(word);
+  if (short !== null) {
+    const number = new RegExp(`(?:^|\\D)0?${short[1]}(?!\\d)`, "u");
+    return (text) => number.test(text);
+  }
+  if (/^\d/.test(word)) {
+    // So that "5.12.2026" doesn't find the 25th.
+    const start = new RegExp(`(?:^|\\D)0?${literal(word.replace(/^0(?=\d)/, ""))}`, "u");
+    // A time can be typed without its spaces, as 9:14pm.
+    return (text, { clock, isoDay }) =>
+      start.test(text) || start.test(clock.replaceAll(" ", "")) || isoDay.startsWith(word);
+  }
+  // "dec." is a short form of "december".
+  const letters = word.replace(/(.)\.$/, "$1");
+  return (text, { clock }) => text.includes(letters) || clock.includes(letters);
+}
+
+/** For a regular expression that finds exactly this text. */
+function literal(text: string): string {
+  return text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+}
