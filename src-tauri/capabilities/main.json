@@ -3,5 +3,11 @@
   "identifier": "main",
   "description": "Everything the main window may ask the app to do",
   "windows": ["main"],
-  "permissions": ["core:app:allow-version", "allow-open-replay"]
+  "permissions": [
+    "core:app:allow-version",
+    "allow-open-replay",
+    "allow-list-replays",
+    "allow-choose-replay-folder",
+    "allow-open-listed-replay"
+  ]
 }

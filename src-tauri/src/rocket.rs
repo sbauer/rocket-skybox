@@ -1,12 +1,6 @@
 //! Runs the bundled `rocket` program, which does all the work with replays.
 
-use std::{
-    env,
-    ffi::OsStr,
-    fmt, io,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{env, ffi::OsStr, fmt, io, path::PathBuf, process::Command};
 
 /// Why `rocket` has no result.
 #[derive(Debug)]
@@ -43,15 +37,19 @@ impl std::error::Error for Error {}
 /// The arguments reach it unchanged, because no shell is involved. This waits
 /// until it is done, so don't call it on the main thread.
 pub fn run<S: AsRef<OsStr>>(args: impl IntoIterator<Item = S>) -> Result<Vec<u8>, Error> {
-    run_program(&program().map_err(Error::Start)?, args)
+    run_command(Command::new(program().map_err(Error::Start)?).args(args))
 }
 
-fn run_program<S: AsRef<OsStr>>(
-    program: &Path,
-    args: impl IntoIterator<Item = S>,
-) -> Result<Vec<u8>, Error> {
-    let mut command = Command::new(program);
-    command.args(args);
+/// Runs `rocket` as if this was the user's home folder. On Windows, that doesn't
+/// change where it looks for replays.
+#[cfg(all(test, unix))]
+pub fn run_at_home(home: &std::path::Path, args: &[&OsStr]) -> Result<Vec<u8>, Error> {
+    let mut command = Command::new(program().map_err(Error::Start)?);
+    command.env_remove("ROCKET_REPLAY_DIR").env("HOME", home);
+    run_command(command.args(args))
+}
+
+fn run_command(command: &mut Command) -> Result<Vec<u8>, Error> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -110,7 +108,7 @@ mod tests {
     #[test]
     fn missing_program_is_an_error() {
         let path = program().unwrap().with_file_name("no-such-program");
-        let error = run_program(&path, ["--version"]).unwrap_err();
+        let error = run_command(&mut Command::new(path)).unwrap_err();
         assert!(matches!(error, Error::Start(_)), "{error:?}");
     }
 

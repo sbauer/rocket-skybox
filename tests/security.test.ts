@@ -32,5 +32,9 @@ test("the window has only the permissions the app uses", () => {
   expect(capability.permissions).toEqual([
     "core:app:allow-version",
     "allow-open-replay",
+    // These take no folder, and no path that is not in the library's list.
+    "allow-list-replays",
+    "allow-choose-replay-folder",
+    "allow-open-listed-replay",
   ]);
 });
