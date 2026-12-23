@@ -244,7 +244,9 @@ ul {
   list-style: none;
 }
 
+/* So that the hidden texts scroll with the list and not with the window. */
 li {
+  position: relative;
   border-bottom: 1px solid var(--line);
 }
 

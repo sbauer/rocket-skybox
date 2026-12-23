@@ -136,9 +136,50 @@ test.each(["da-DK", "en-GB", "fr-CA"])("a day is not found in the time in %s", (
   expect(search([time, day], "dec 5")).toEqual([time]);
 });
 
-test("a time can be searched as it is shown", () => {
-  const danish = toRow(replay({ date: "2026-12-05 20-58-20" }), "da-DK");
-  expect(danish.details[0]).toBe("5. dec. 2026, 20.58");
-  expect(search([danish], "20.58")).toEqual([danish]);
-  expect(search([danish], "20.59")).toEqual([]);
+// They differ in order, separators, digits and the time.
+const locales = [
+  "en-US", "en-GB", "de-DE", "da-DK", "fi-FI", "fr-CA", "ko-KR", "zh-TW", "ar-EG", "fa-IR", "th-TH",
+];
+
+test.each(locales)("finds only this replay by its date and time as shown in %s", (locale) => {
+  const [wanted, ...others] = [
+    "2026-12-05 08-14-00",
+    "2026-12-15 08-14-00",
+    "2026-12-25 08-14-00",
+    "2026-12-05 18-14-00",
+    "2026-12-05 21-14-00",
+  ].map((date) => toRow(replay({ date }), locale));
+  expect(search([wanted!, ...others], wanted!.details[0]!)).toEqual([wanted]);
+});
+
+test.each([
+  ["en-US", "dec 5, 2026"],
+  ["da-DK", "5. dec. 2026"],
+  ["fi-FI", "5.12.2026"],
+  ["de-DE", "5.12.2026"],
+  ["ar-EG", "ديسمبر ٥"],
+])("finds only this day in %s by %j", (locale, query) => {
+  const [fifth, ...others] = ["05", "15", "25"].map((day) =>
+    toRow(replay({ date: `2026-12-${day} 20-05-00` }), locale),
+  );
+  expect(search([fifth!, ...others], query)).toEqual([fifth]);
+});
+
+test.each([
+  ["da-DK", "21.14"],
+  ["fr-CA", "21 h 14"],
+  ["en-US", "9:14"],
+  ["en-US", "online 9:14 pm dec"],
+])("finds the time in %s by %j", (locale, query) => {
+  const [wanted, other] = ["21-14", "20-58"].map((time) =>
+    toRow(replay({ date: `2026-12-20 ${time}-00` }), locale),
+  );
+  expect(search([wanted!, other!], query)).toEqual([wanted]);
+});
+
+test("a day in other digits is not found in the year", () => {
+  const [fifth, twentieth] = ["05", "20"].map((day) =>
+    toRow(replay({ date: `2026-12-${day} 09-05-00` }), "ar-EG"),
+  );
+  expect(search([fifth!, twentieth!], "ديسمبر ٢٠")).toEqual([twentieth]);
 });

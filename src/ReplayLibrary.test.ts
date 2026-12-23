@@ -277,3 +277,11 @@ test("asks again when the app dropped the last call", async () => {
   await list([readable(1)]);
   expect(status()).toBe("1 replay in Demos");
 });
+
+test("the hidden texts scroll with the list, not with the window", async () => {
+  const { wrapper, list } = start();
+  await list([readable(1)]);
+  expect(getComputedStyle(wrapper.get(".hidden").element).position).toBe("absolute");
+  // Otherwise, they are placed on the page, and a long list makes it higher than the window.
+  expect(getComputedStyle(wrapper.get("li").element).position).toBe("relative");
+});

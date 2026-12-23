@@ -16,8 +16,10 @@ export function explain(error: unknown): Problem | null {
   if (error.kind === "outdated") return null;
   if (error.kind === "other") return other(error.message);
 
-  // `rocket` doubles the backslashes of Windows paths.
-  const message = error.message.replaceAll("\\\\", "\\");
+  // `rocket` doubles the backslashes of Windows paths, but only in quotes.
+  const message = error.message.replace(/"(?:[^"\\]|\\.)*"/g, (quoted) =>
+    quoted.replaceAll("\\\\", "\\"),
+  );
   if (message.includes("no replay library detected;")) {
     return {
       title: "Where are your replays?",

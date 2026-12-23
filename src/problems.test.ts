@@ -27,6 +27,10 @@ test("folder problems name the folders", () => {
     'rocket: read replay directory "/a": open /a: no such file or directory; use --dir or ROCKET_REPLAY_DIR',
   );
   expect(gone?.message).toMatch(/\nread replay directory "\/a": open \/a: no such file or directory$/);
+  const network = folder(
+    String.raw`rocket: read replay directory "\\\\nas\\Demos": open \\nas\Demos: not found; use --dir or ROCKET_REPLAY_DIR`,
+  );
+  expect(network?.message).toContain(String.raw`"\\nas\Demos": open \\nas\Demos: not found`);
   const settings = folder("The remembered folder could not be read: it has no full path");
   expect(settings?.message).toContain("it has no full path");
 });
