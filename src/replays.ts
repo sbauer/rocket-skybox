@@ -131,12 +131,21 @@ function plain(text: string): string {
       .normalize("NFKD")
       // Only accents. Other marks are part of the letters, as the vowels in Thai.
       .replace(/[\u0300-\u036f\p{Cf}]/gu, "")
+      .replace(/(?!\d)\p{Nd}/gu, asciiDigit)
       .replace(/\s+/g, " ")
       // Some languages write "5. 12. 2026". It stays one word, so the order counts. A time
       // such as 21:14 or 21.14 after a period is not a part of it.
-      .replace(/(?<=\p{Nd}\.) (?=\p{Nd}+(?!\p{Nd}|[:.]\p{Nd}))/gu, "")
+      .replace(/(?<=\d\.) (?=\d+(?!\d|[:.]\d))/g, "")
       .toLowerCase()
   );
+}
+
+/** Turns a digit such as ٥ into 5. In Unicode, the digits from 0 to 9 follow each other. */
+function asciiDigit(digit: string): string {
+  const code = digit.codePointAt(0)!;
+  let zero = code;
+  while (/\p{Nd}/u.test(String.fromCodePoint(zero - 1))) zero -= 1;
+  return String((code - zero) % 10);
 }
 
 /**
@@ -198,7 +207,7 @@ function shown(key: string, length: number, text: (index: number) => string): st
 /** Whether the text has this phrase, and not as a part of longer numbers, as 8:58 in 18:58. */
 function contains(text: string, phrase: string): boolean {
   if (!text.includes(phrase)) return false;
-  return new RegExp(`(?<!\\p{Nd})${literal(phrase)}(?!\\p{Nd})`, "u").test(text);
+  return new RegExp(`(?<!\\d)${literal(phrase)}(?!\\d)`, "u").test(text);
 }
 
 /** Looks at one of the texts of a row, and at its clock time and ISO day. */
@@ -208,14 +217,14 @@ function wordTest(word: string): Test {
   // A short number is mostly a day or a month, and some languages put a period after it.
   // "dec 20" must not find all of December because of the 20 in 2026 or in 20:58.
   // It can be typed with or without a zero, whatever the list shows.
-  const short = /^0?(\p{Nd}{1,2})\.?$/u.exec(word);
+  const short = /^0?(\d{1,2})\.?$/.exec(word);
   if (short !== null) {
-    const number = new RegExp(`(?<!\\p{Nd})0?${short[1]}(?!\\p{Nd})`, "u");
+    const number = new RegExp(`(?<!\\d)0?${short[1]}(?!\\d)`, "u");
     return (text) => number.test(text);
   }
-  if (/^\p{Nd}/u.test(word)) {
+  if (/^\d/.test(word)) {
     // So that "5.12.2026" doesn't find the 25th.
-    const start = new RegExp(`(?<!\\p{Nd})0?${literal(word.replace(/^0(?=\d)/, ""))}`, "u");
+    const start = new RegExp(`(?<!\\d)0?${literal(word.replace(/^0(?=\d)/, ""))}`, "u");
     return (text, { clock, isoDay }) =>
       start.test(text) || start.test(clock) || isoDay.startsWith(word);
   }

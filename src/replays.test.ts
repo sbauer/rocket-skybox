@@ -260,6 +260,20 @@ test("numbers after a period in a name are found", () => {
   }
 });
 
+// The short form in ar-EG has the day as ٠٥ and the long one as ٥.
+test.each([
+  ["ar-EG", "ديسمبر ٥"],
+  ["ar-EG", "ديسمبر ٠٥"],
+  ["ar-EG", "ديسمبر 5"],
+  ["ar-EG", "2026-12-05"],
+  ["mr", "डिसेंबर ५"],
+])("digits of other scripts work the same in %s: %j", (locale, query) => {
+  const [fifth, ...others] = ["05", "15", "20"].map((day) =>
+    toRow(replay({ date: `2026-12-${day} 09-05-00` }), locale),
+  );
+  expect(search([fifth!, ...others], query, locale)).toEqual([fifth]);
+});
+
 test("a day in other digits is not found in the year", () => {
   const [fifth, twentieth] = ["05", "20"].map((day) =>
     toRow(replay({ date: `2026-12-${day} 09-05-00` }), "ar-EG"),
