@@ -93,11 +93,14 @@ pub async fn open_dropped_replay<R: Runtime>(
             let Some(first) = files.first() else {
                 return Ok(None);
             };
-            // Folders and pipes can have such a name too, and `rocket` could wait for a pipe forever.
-            let mut replays = files
-                .iter()
-                .filter(|file| is_replay(file) && file.is_file());
-            let Some(replay) = replays.next() else {
+            // Folders and pipes can have such a name too, and `rocket` could wait for a
+            // pipe forever. For a file that can't be found, it says so.
+            let mut replays = files.iter().filter(|file| is_replay(file));
+            let replay = replays
+                .clone()
+                .find(|file| file.is_file())
+                .or_else(|| replays.find(|file| file.metadata().is_err()));
+            let Some(replay) = replay else {
                 return Err(format!("{} is not a .replay file", file_name(first)));
             };
             open_named(&window, replay, &loading).map(Some)

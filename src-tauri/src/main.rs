@@ -140,7 +140,14 @@ mod tests {
         let stream = folder.join("stream.replay");
         #[cfg(unix)]
         std::os::unix::fs::symlink("/dev/null", &stream).unwrap();
-        let files = [folder.join("notes.txt"), archive.clone(), stream, replay];
+        let gone = folder.join("gone.replay");
+        let files = [
+            folder.join("notes.txt"),
+            gone,
+            archive.clone(),
+            stream,
+            replay,
+        ];
         drop(&files);
         // This error is from `rocket`, so the file was opened.
         let error = open().unwrap_err().to_string();
@@ -151,6 +158,11 @@ mod tests {
 
         drop(&[folder.join("notes.txt")]);
         assert_eq!(open().unwrap_err(), "notes.txt is not a .replay file");
+        // `rocket` says why a file can't be read.
+        drop(&[archive.clone(), folder.join("gone.replay")]);
+        let error = open().unwrap_err().to_string();
+        assert!(error.contains("gone.replay"), "{error}");
+        assert!(!error.contains("is not a .replay file"), "{error}");
         drop(&[archive]);
         assert_eq!(open().unwrap_err(), "archive.replay is not a .replay file");
         // The window ignores a file dropped while another one is refused.
