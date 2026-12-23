@@ -159,8 +159,10 @@ pub async fn open_listed_replay<R: Runtime>(
     path: String,
 ) -> Result<(), String> {
     spawn_blocking(move || {
-        let listed = window.state::<Library>().find(&path)?;
-        replay::open(&window, Path::new(&listed))
+        replay::opening(&window, || {
+            let listed = window.state::<Library>().find(&path)?;
+            replay::open(&window, Path::new(&listed))
+        })
     })
     .await
     .map_err(|error| error.to_string())?

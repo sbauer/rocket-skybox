@@ -328,3 +328,36 @@ test("the focus stays on the same replay when a refresh finds a new one", async 
   await rows[1]!.trigger("click");
   expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/old.replay" }]]);
 });
+
+test("Tab reaches one row, and the arrow keys the others", async () => {
+  const { wrapper, list } = start({ current: "1 /d/2.replay" });
+  await list([readable(1), readable(2), readable(3)]);
+  const rows = () => wrapper.findAll<HTMLElement>("li button");
+  const stops = () => rows().map((row) => row.attributes("tabindex"));
+  const focused = () => rows().findIndex((row) => row.element === document.activeElement);
+  async function press(key: string, modifiers = {}) {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers });
+    document.activeElement!.dispatchEvent(event);
+    await flushPromises();
+    return [focused(), event.defaultPrevented];
+  }
+  // The replay beside the list.
+  expect(stops()).toEqual(["-1", "0", "-1"]);
+  rows()[1]!.element.focus();
+  expect(await press("ArrowDown")).toEqual([2, true]);
+  expect(stops()).toEqual(["-1", "-1", "0"]);
+  expect(await press("ArrowDown")).toEqual([2, true]);
+  expect(await press("Home")).toEqual([0, true]);
+  expect(await press("ArrowUp")).toEqual([0, true]);
+  expect(await press("End")).toEqual([2, true]);
+  expect(await press("ArrowUp")).toEqual([1, true]);
+  // The browser keeps all others, such as those that press the button.
+  for (const key of ["Enter", " ", "Tab", "PageDown", "a"]) {
+    expect(await press(key)).toEqual([1, false]);
+  }
+  expect(await press("ArrowDown", { metaKey: true })).toEqual([1, false]);
+
+  // There is always one row for Tab, also when the last one is not found.
+  await wrapper.get("input").setValue("sovereign");
+  expect(stops()).toEqual(["0", "-1"]);
+});

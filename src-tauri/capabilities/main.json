@@ -5,7 +5,9 @@
   "windows": ["main"],
   "permissions": [
     "core:app:allow-version",
+    "core:event:allow-listen",
     "allow-open-replay",
+    "allow-open-dropped-replay",
     "allow-list-replays",
     "allow-choose-replay-folder",
     "allow-open-listed-replay"

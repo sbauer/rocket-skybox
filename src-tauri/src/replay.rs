@@ -2,15 +2,15 @@
 
 use std::{
     ffi::OsStr,
-    fs, io,
-    path::Path,
+    fs, io, mem,
+    path::{Path, PathBuf},
     process,
     sync::{Mutex, PoisonError},
     time::{Duration, SystemTime},
 };
 
 use tauri::{
-    Manager, Runtime, UriSchemeContext, WebviewWindow,
+    Emitter, Manager, Runtime, UriSchemeContext, WebviewWindow, Window,
     async_runtime::spawn_blocking,
     http::{Request, Response, StatusCode, header},
     ipc::Channel,
@@ -28,6 +28,10 @@ pub const SCHEME: &str = "match";
 #[derive(Default)]
 pub struct MatchPage(Mutex<Option<Vec<u8>>>);
 
+/// The files of the last drop on the window, until one of them is opened.
+#[derive(Default)]
+pub struct Dropped(Mutex<Vec<PathBuf>>);
+
 /// Only an app that ends while `rocket` runs leaves a folder behind. After this
 /// time, `rocket` is surely done with it.
 const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -44,29 +48,105 @@ pub async fn open_replay<R: Runtime>(
 ) -> Result<Option<String>, String> {
     // Both the dialog and `rocket` block.
     spawn_blocking(move || {
-        let Some(file) = window
-            .dialog()
-            .file()
-            .set_parent(&window)
-            .add_filter("Rocket League replays", &["replay"])
-            .blocking_pick_file()
-        else {
-            return Ok(None);
-        };
-        let replay = file.into_path().map_err(|error| error.to_string())?;
-        let name = replay
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        loading
-            .send(name.clone())
-            .map_err(|error| error.to_string())?;
-        open(&window, &replay)?;
-        Ok(Some(name))
+        opening(&window, || {
+            let Some(file) = window
+                .dialog()
+                .file()
+                .set_parent(&window)
+                .add_filter("Rocket League replays", &["replay"])
+                .blocking_pick_file()
+            else {
+                return Ok(None);
+            };
+            let replay = file.into_path().map_err(|error| error.to_string())?;
+            open_named(&window, &replay, &loading).map(Some)
+        })
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+/// Remembers the files dropped on the window, and tells the window to open one with
+/// `open_dropped_replay`.
+pub fn drop_files<R: Runtime>(window: &Window<R>, files: &[PathBuf]) {
+    if files.is_empty() {
+        return;
+    }
+    let state = window.state::<Dropped>();
+    *state.0.lock().unwrap_or_else(PoisonError::into_inner) = files.to_vec();
+    // The window learns that there is a file, but not which one.
+    let _ = window.emit_to(window.label(), "replay-dropped", ());
+}
+
+/// Makes the match page of the first dropped replay, as `open_replay` does for a picked
+/// one. Returns `None` if nothing was dropped, or if it was opened before.
+///
+/// The caller can't choose the file, for the same reason as in `open_replay`.
+#[tauri::command]
+pub async fn open_dropped_replay<R: Runtime>(
+    window: WebviewWindow<R>,
+    loading: Channel<String>,
+) -> Result<Option<String>, String> {
+    spawn_blocking(move || {
+        opening(&window, || {
+            let files = take_dropped(&window);
+            let Some(first) = files.first() else {
+                return Ok(None);
+            };
+            // Folders and pipes can have such a name too, and `rocket` could wait for a
+            // pipe forever. For a file that can't be found, it says so.
+            let mut replays = files.iter().filter(|file| is_replay(file));
+            let replay = replays
+                .clone()
+                .find(|file| file.is_file())
+                .or_else(|| replays.find(|file| file.metadata().is_err()));
+            let Some(replay) = replay else {
+                return Err(format!("{} is not a .replay file", file_name(first)));
+            };
+            open_named(&window, replay, &loading).map(Some)
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Runs `work`, which opens a replay. The window ignores what is dropped meanwhile, so
+/// that is forgotten, also after an error. Otherwise, a later call could open it.
+pub fn opening<R: Runtime, T>(window: &WebviewWindow<R>, work: impl FnOnce() -> T) -> T {
+    let result = work();
+    take_dropped(window);
+    result
+}
+
+/// Returns the files of the last drop, and forgets them.
+fn take_dropped<R: Runtime>(window: &WebviewWindow<R>) -> Vec<PathBuf> {
+    let state = window.state::<Dropped>();
+    mem::take(&mut *state.0.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+fn is_replay(file: &Path) -> bool {
+    file.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("replay"))
+}
+
+fn file_name(file: &Path) -> String {
+    // Only a whole drive or `/` has no name.
+    let name = file.file_name().unwrap_or(file.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
+/// Opens a replay and returns its name, which `loading` gets before the work starts.
+fn open_named<R: Runtime>(
+    window: &WebviewWindow<R>,
+    replay: &Path,
+    loading: &Channel<String>,
+) -> Result<String, String> {
+    let name = file_name(replay);
+    loading
+        .send(name.clone())
+        .map_err(|error| error.to_string())?;
+    open(window, replay)?;
+    Ok(name)
 }
 
 /// Makes the match page of a replay, which replaces the one before. A command must
@@ -231,6 +311,24 @@ mod tests {
         remove_leftovers(&folder, Duration::ZERO);
         assert!(is_empty(&folder));
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn only_replay_files_are_opened_when_dropped() {
+        for name in ["/a.replay", "/A.REPLAY", "/ü b.c.replay"] {
+            assert!(is_replay(Path::new(name)), "{name}");
+        }
+        for name in ["/a.txt", "/replay", "/.replay", "/a.replay.zip", "/", ""] {
+            assert!(!is_replay(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn names_are_never_empty() {
+        assert_eq!(file_name(Path::new("/d/a.replay")), "a.replay");
+        assert_eq!(file_name(Path::new("/")), "/");
+        #[cfg(windows)]
+        assert_eq!(file_name(Path::new(r"C:\")), r"C:\");
     }
 
     #[test]

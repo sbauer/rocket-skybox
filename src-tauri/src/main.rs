@@ -5,6 +5,9 @@ mod library;
 mod replay;
 mod rocket;
 
+use tauri::{DragDropEvent, WindowEvent};
+use tauri_plugin_window_state::StateFlags;
+
 fn main() {
     set_up(tauri::Builder::default())
         .run(context())
@@ -13,13 +16,26 @@ fn main() {
 
 /// Adds everything the window can use. `capabilities/main.json` says what of it is allowed.
 fn set_up<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
+    let window_state = tauri_plugin_window_state::Builder::new()
+        .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED);
+    let shortcut = tauri::plugin::Builder::<R>::new("shortcut")
+        .js_init_script_on_all_frames(include_str!("shortcut.js"));
     builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(window_state.build())
+        .plugin(shortcut.build())
+        .on_window_event(|window, event| {
+            if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
+                replay::drop_files(window, paths);
+            }
+        })
         .manage(library::Library::default())
         .manage(replay::MatchPage::default())
+        .manage(replay::Dropped::default())
         .register_uri_scheme_protocol(replay::SCHEME, replay::serve_page)
         .invoke_handler(tauri::generate_handler![
             replay::open_replay,
+            replay::open_dropped_replay,
             library::list_replays,
             library::choose_replay_folder,
             library::open_listed_replay,
@@ -52,6 +68,8 @@ mod tests {
         test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder},
         webview::InvokeRequest,
     };
+
+    use crate::replay;
 
     /// The app with its window. Its configuration folder is `folder`, if there is one.
     fn start(folder: Option<&str>) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
@@ -103,12 +121,77 @@ mod tests {
     }
 
     #[test]
+    fn window_can_open_only_dropped_replays() {
+        let folder = super::test_folder("dropped");
+        // So that the page isn't made in the cache folder of the installed app.
+        let window = start(folder.to_str()).1;
+        // A caller can't choose the file.
+        let args = json!({ "loading": "__CHANNEL__:1", "path": "/a.replay", "file": "/a.replay" });
+        let open = || call(&window, "open_dropped_replay", args.clone());
+        assert_eq!(open().unwrap(), Value::Null);
+
+        let replay = folder.join("dropped.replay");
+        fs::write(&replay, "not a replay").unwrap();
+        let drop = |paths: &[_]| replay::drop_files(&window.as_ref().window(), paths);
+        let archive = folder.join("archive.replay");
+        fs::create_dir(&archive).unwrap();
+        // Of two drops, the last one counts.
+        drop(&[folder.join("gone.replay")]);
+        let stream = folder.join("stream.replay");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/dev/null", &stream).unwrap();
+        let gone = folder.join("gone.replay");
+        let files = [
+            folder.join("notes.txt"),
+            gone,
+            archive.clone(),
+            stream,
+            replay,
+        ];
+        drop(&files);
+        // This error is from `rocket`, so the file was opened.
+        let error = open().unwrap_err().to_string();
+        assert!(error.contains("dropped.replay"), "{error}");
+        assert!(error.contains("header data"), "{error}");
+        // Each drop opens only once.
+        assert_eq!(open().unwrap(), Value::Null);
+
+        drop(&[folder.join("notes.txt")]);
+        assert_eq!(open().unwrap_err(), "notes.txt is not a .replay file");
+        // `rocket` says why a file can't be read.
+        drop(&[archive.clone(), folder.join("gone.replay")]);
+        let error = open().unwrap_err().to_string();
+        assert!(error.contains("gone.replay"), "{error}");
+        assert!(!error.contains("is not a .replay file"), "{error}");
+        drop(&[archive]);
+        assert_eq!(open().unwrap_err(), "archive.replay is not a .replay file");
+        // The window ignores a file dropped while another one is refused.
+        let refused: Result<(), ()> = replay::opening(&window, || {
+            drop(&files);
+            Err(())
+        });
+        assert!(refused.is_err());
+        assert_eq!(open().unwrap(), Value::Null);
+        // Such as text from another program.
+        drop(&[]);
+        assert_eq!(open().unwrap(), Value::Null);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn window_can_listen_for_dropped_files() {
+        let args = json!({ "event": "replay-dropped", "target": { "kind": "Any" }, "handler": 1 });
+        let window = start(None).1;
+        assert!(call(&window, "plugin:event|listen", args).is_ok());
+    }
+
+    #[test]
     fn window_can_open_only_listed_replays() {
         let folder = super::test_folder("window");
         let path = folder.to_str().unwrap();
-        let replay = folder.join("listed.replay");
+        let listed = folder.join("listed.replay");
         let other = folder.join("other");
-        fs::write(&replay, "not a replay").unwrap();
+        fs::write(&listed, "not a replay").unwrap();
         fs::write(&other, "not a replay").unwrap();
         let settings = json!({ "replay_folder": path }).to_string();
         fs::write(folder.join("settings.json"), settings).unwrap();
@@ -117,17 +200,24 @@ mod tests {
 
         // Nothing is listed yet.
         let refused = "This replay is not in the current list";
-        assert_eq!(open(&replay).unwrap_err(), refused);
+        assert_eq!(open(&listed).unwrap_err(), refused);
 
         let library = call(&window, "list_replays", json!({})).unwrap();
         assert_eq!(library["directory"], path);
         assert_eq!(library["replays"].as_array().unwrap().len(), 1);
-        assert_eq!(library["replays"][0]["path"], replay.to_str().unwrap());
+        assert_eq!(library["replays"][0]["path"], listed.to_str().unwrap());
 
         // This error is from `rocket`, so the file was opened.
-        let error = open(&replay).unwrap_err().to_string();
+        let error = open(&listed).unwrap_err().to_string();
         assert!(error.contains("header data"), "{error}");
         assert_eq!(open(&other).unwrap_err(), refused);
+
+        // The window ignores a file dropped while another one is opened.
+        replay::drop_files(&window.as_ref().window(), std::slice::from_ref(&other));
+        open(&listed).unwrap_err();
+        let args = json!({ "loading": "__CHANNEL__:1" });
+        let dropped = call(&window, "open_dropped_replay", args);
+        assert_eq!(dropped.unwrap(), Value::Null);
 
         // A caller can't choose the folder.
         let other = json!({ "folder": "/", "dir": "/", "path": "/" });
@@ -159,6 +249,8 @@ mod tests {
             "plugin:app|name",
             "plugin:window|close",
             "plugin:event|emit",
+            "plugin:window-state|restore_state",
+            "plugin:window-state|save_window_state",
             "plugin:dialog|open",
             "plugin:dialog|save",
             "plugin:dialog|message",
