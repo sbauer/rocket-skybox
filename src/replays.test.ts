@@ -311,22 +311,6 @@ test.each([
 });
 
 test.each([
-  ["de-DE", "5.3.2026"],
-  ["de-DE", "05.03.2026"],
-  ["de-DE", "5. 3. 2026"],
-  ["ja", "2026/3/5"],
-  ["pt-PT", "5/3/2026"],
-  ["bg", "5.3.2026"],
-  ["ar-EG", "5/3/2026"],
-  ["lt", "2026-3-5"],
-])("zeros don't matter in %s: %j", (locale, query) => {
-  const [wanted, ...others] = ["03-05", "03-15", "05-03", "12-05"].map((day) =>
-    toRow(replay({ date: `2026-${day} 21-14-00` }), locale),
-  );
-  expect(search([wanted!, ...others], query, locale)).toEqual([wanted]);
-});
-
-test.each([
   ["en-US", "11:14 PM", "2026-12-20 13-14-00", "11:14 pm 1:14 pm"],
   ["fi-FI", "Match 15.12", "2026-12-05 05-12-00", "15.12 5.12.2026 5.12"],
 ])("a time inside a longer number stays there in %s", (locale, name, date, query) => {

@@ -232,9 +232,8 @@ function wordTest(word: string): Test {
     return (text) => number.test(text);
   }
   if (/^\d/.test(word)) {
-    // Each number can have a zero or not, so "5.3.2026" finds 05.03.2026, but not the 25th.
-    const numbers = literal(word).replace(/(^|\D)0?(?=\d)/g, (_, before) => `${before}0?`);
-    const start = new RegExp(`(?:^|\\D)${numbers}`, "u");
+    // So that "5.12.2026" doesn't find the 25th.
+    const start = new RegExp(`(?:^|\\D)0?${literal(word.replace(/^0(?=\d)/, ""))}`, "u");
     // A time can be typed without its spaces, as 9:14pm.
     return (text, { clock, isoDay }) =>
       start.test(text) || start.test(clock.replaceAll(" ", "")) || isoDay.startsWith(word);
