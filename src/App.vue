@@ -47,10 +47,10 @@ async function openReplay() {
   }
   done = true;
   opening.value = false;
-  // The button lost the focus while it was disabled.
   await nextTick();
   if (frame.value) focusMatch();
-  else button.value?.focus();
+  // The button lost the focus while it was disabled, but someone may use the search now.
+  else if (document.activeElement === document.body) button.value?.focus();
 }
 
 async function openListed({ path, name, title }: Row) {

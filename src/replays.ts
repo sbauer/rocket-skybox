@@ -18,10 +18,13 @@ export interface Row {
   details: string[];
   score: { blue: string; orange: string } | null;
   readable: boolean;
-  /** What the search looks at, except the clock time, in the form that `plain` makes. */
+  /**
+   * What the search looks at, in the form that `plain` makes. The clock time and the
+   * day as `2026-12-20` are apart, so that a number in one isn't taken for another.
+   */
   text: string;
-  /** The clock time as shown, in that form, or empty. */
   clock: string;
+  isoDay: string;
 }
 
 /** Far more than fits in a row. Replays can contain texts of any length. */
@@ -45,7 +48,7 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
     const title = known(file) ?? file;
     const details = ["Can't be read"];
     const text = plain(title);
-    const others = { name: null, score: null, readable: false, clock: "" };
+    const others = { name: null, score: null, readable: false, clock: "", isoDay: "" };
     return { key, path, file, title, details, text, ...others };
   }
   const map = known(replay.map);
@@ -59,17 +62,19 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
   // Formatted at once, some web views put an "at" between them.
   const shownDate = clock === "" ? day : `${day}, ${clock}`;
   const details = mode === null ? [shownDate] : [shownDate, mode];
-  // So that "2026-12-20" and "December" find a replay too.
-  const otherDates =
-    time === null ? [] : [time.toISOString().slice(0, 10), longDate(time, locale)];
   const { blue_score: blue, orange_score: orange } = replay;
   const score =
     blue === null && orange === null
       ? null
       : { blue: String(blue ?? "?"), orange: String(orange ?? "?") };
-  const text = plain([title, name, mode, day, ...otherDates].join("\n"));
-  const others = { readable: true, clock: plain(clock) };
-  return { key, path, file, title, name, details, score, text, ...others };
+  // With the long form, "December" finds a replay too.
+  const longDay = time === null ? "" : format(time, locale, { dateStyle: "long" });
+  const searched = {
+    text: [title, name, mode, day, longDay].map((text) => plain(text ?? "")).join("\n"),
+    clock: plain(clock),
+    isoDay: time?.toISOString().slice(0, 10) ?? "",
+  };
+  return { key, path, file, title, name, details, score, readable: true, ...searched };
 }
 
 /** Returns null for a text without anything to show. */
@@ -113,53 +118,97 @@ function formatClock(time: Date, locale?: string): string {
   return format(time, locale, { timeStyle: "short" });
 }
 
-function longDate(time: Date, locale?: string): string {
-  return format(time, locale, { dateStyle: "long" });
-}
-
 /** Without case, accents and invisible marks, so that "forbidden" finds "Förbidden". */
 function plain(text: string): string {
-  return text.normalize("NFKD").replace(/[\p{M}\p{Cf}]/gu, "").replace(/\s+/g, " ").toLowerCase();
+  return (
+    text
+      .normalize("NFKD")
+      .replace(/[\p{M}\p{Cf}]/gu, "")
+      .replace(/\s+/g, " ")
+      // Some languages write "5. 12. 2026". It stays one word, so the order counts.
+      .replace(/(?<=\p{Nd}\.) (?=\p{Nd})/gu, "")
+      .toLowerCase()
+  );
 }
 
-/** Returns the rows that contain every word of the query, in the same order. */
-export function search(rows: Row[], query: string): Row[] {
-  const plainQuery = plain(query);
-  const tests = wordTests(plainQuery);
-  return rows.filter((row) => {
-    // Some languages write 21:14 as "21 h 14". As words, these would be a day or a month.
-    const rest = row.clock === "" ? null : without(plainQuery, row.clock);
-    return (rest === null ? tests : wordTests(rest)).every((test) => test(row));
-  });
+/**
+ * Returns the rows that contain every word of the query, in the same order. A day or a
+ * time that is written as in the list counts as one word, even with spaces. `locale` is
+ * the one of the rows.
+ */
+export function search(rows: Row[], query: string, locale?: string): Row[] {
+  const tests: ((row: Row) => boolean)[] = [];
+  let rest = plain(query);
+  const years = new Set(rows.map((row) => row.isoDay.slice(0, 4)).filter(Boolean));
+  const day = [...years]
+    .flatMap((year) => daysOf(year, locale))
+    .find((text) => contains(rest, text));
+  if (day !== undefined) {
+    tests.push((row) => contains(row.text, day));
+    rest = rest.replace(day, " ");
+  }
+  // In Finnish, 5.12 is a time and also the start of a date. After a day, it is a time.
+  const clock = clocks(locale).find(
+    (text) => (day !== undefined || text.includes(" ")) && contains(rest, text),
+  );
+  if (clock !== undefined) {
+    const inText = clock.includes(" ");
+    tests.push((row) => row.clock === clock || (inText && contains(row.text, clock)));
+    rest = rest.replace(clock, " ");
+  }
+  tests.push(...rest.split(/[\s,]+/).filter(Boolean).map(wordTest));
+  return rows.filter((row) => tests.every((test) => test(row)));
 }
 
-/** Returns the query without this time, or null if the query doesn't have it. */
-function without(query: string, clock: string): string | null {
-  const start = query.indexOf(clock);
-  if (start < 0) return null;
-  const [before, after] = [query.slice(0, start), query.slice(start + clock.length)];
-  // The query can have 18:58 instead of 8:58.
-  return /\p{Nd}$/u.test(before) || /^\p{Nd}/u.test(after) ? null : `${before} ${after}`;
+const lists = new Map<string, string[]>();
+
+/** Every day of a year, as the list shows it. */
+function daysOf(year: string, locale: string | undefined): string[] {
+  const start = Date.parse(`${year}-01-01T00:00:00Z`);
+  return shown(`${year} ${locale}`, 366, (day) =>
+    formatDay(new Date(start + day * 86_400_000), locale),
+  );
 }
 
-function wordTests(query: string): ((row: Row) => boolean)[] {
-  // Dates are written with commas, as in "Dec 5, 2026".
-  return query.split(/[\s,]+/).filter(Boolean).map(wordTest);
+/** Every time of a day, as the list shows it. */
+function clocks(locale: string | undefined): string[] {
+  return shown(`${locale}`, 24 * 60, (minute) => formatClock(new Date(minute * 60_000), locale));
+}
+
+/** Makes a list only once, because formatting is slow. */
+function shown(key: string, length: number, text: (index: number) => string): string[] {
+  let list = lists.get(key);
+  if (list === undefined) {
+    list = Array.from({ length }, (_, index) => plain(text(index)));
+    lists.set(key, list);
+  }
+  return list;
+}
+
+/** Whether the text has this phrase, and not as a part of longer numbers, as 8:58 in 18:58. */
+function contains(text: string, phrase: string): boolean {
+  if (!text.includes(phrase)) return false;
+  return new RegExp(`(?<!\\p{Nd})${literal(phrase)}(?!\\p{Nd})`, "u").test(text);
 }
 
 function wordTest(word: string): (row: Row) => boolean {
   // A short number is mostly a day or a month, and some languages put a period after it.
   // "dec 20" must not find all of December because of the 20 in 2026 or in 20:58.
-  const short = /^(\p{Nd}{1,2})\.?$/u.exec(word);
+  // It can be typed with or without a zero, whatever the list shows.
+  const short = /^0?(\p{Nd}{1,2})\.?$/u.exec(word);
   if (short !== null) {
     const number = new RegExp(`(?<!\\p{Nd})0?${short[1]}(?!\\p{Nd})`, "u");
     return (row) => number.test(row.text);
   }
   if (/^\p{Nd}/u.test(word)) {
     // So that "5.12.2026" doesn't find the 25th.
-    const literal = word.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
-    const start = new RegExp(`(?<!\\p{Nd})0?${literal}`, "u");
-    return (row) => start.test(row.text) || start.test(row.clock);
+    const start = new RegExp(`(?<!\\p{Nd})0?${literal(word.replace(/^0(?=\d)/, ""))}`, "u");
+    return (row) => start.test(row.text) || start.test(row.clock) || row.isoDay.startsWith(word);
   }
   return (row) => row.text.includes(word) || row.clock.includes(word);
+}
+
+/** For a regular expression that finds exactly this text. */
+function literal(text: string): string {
+  return text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 }

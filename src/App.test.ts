@@ -226,3 +226,12 @@ test("a match doesn't take the focus from the search", async () => {
   await wrapper.get("iframe").trigger("load");
   expect(document.activeElement).toBe(input);
 });
+
+test("a file that can't be opened doesn't take the focus from the search", async () => {
+  const { wrapper, open } = await start();
+  const opening = await open();
+  const input = wrapper.get<HTMLInputElement>("input").element;
+  input.focus();
+  await opening.fail("failed");
+  expect(document.activeElement).toBe(input);
+});

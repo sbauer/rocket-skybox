@@ -125,35 +125,39 @@ test.each([
   [".*", []],
   ["(", [2]],
 ])("searching for %j finds %j", (query, expected) => {
-  expect(search(rows, query).map((found) => rows.indexOf(found) + 1)).toEqual(expected);
+  expect(search(rows, query, "en-GB").map((found) => rows.indexOf(found) + 1)).toEqual(expected);
 });
 
 // These write the time as 20.58, 20:58 and 20 h 58.
 test.each(["da-DK", "en-GB", "fr-CA"])("a day is not found in the time in %s", (locale) => {
   const time = toRow(replay({ date: "2026-12-05 20-58-20" }), locale);
   const day = toRow(replay({ date: "2026-12-20 21-14-00" }), locale);
-  expect(search([time, day], "dec 20")).toEqual([day]);
-  expect(search([time, day], "dec 5")).toEqual([time]);
+  expect(search([time, day], "dec 20", locale)).toEqual([day]);
+  expect(search([time, day], "dec 5", locale)).toEqual([time]);
 });
 
 // They differ in order, separators, digits and the time.
 const locales = [
-  "en-US", "en-GB", "de-DE", "da-DK", "fi-FI", "fr-CA", "ko-KR", "zh-TW", "ar-EG", "fa-IR", "th-TH",
+  "en-US", "en-GB", "en-CA", "es-MX", "de-DE", "da-DK", "fi-FI", "fr-CA", "cs-CZ", "bg-BG",
+  "ko-KR", "zh-TW", "ar-EG", "fa-IR", "th-TH",
 ];
 
-test.each(locales)("finds only this replay by its date and time as shown in %s", (locale) => {
-  const [wanted, ...others] = [
-    "2026-12-05 08-14-00",
-    "2026-12-15 08-14-00",
-    "2026-12-25 08-14-00",
-    "2026-12-05 18-14-00",
-    "2026-12-05 21-14-00",
-  ].map((date) => toRow(replay({ date }), locale));
-  expect(search([wanted!, ...others], wanted!.details[0]!)).toEqual([wanted]);
+test.each(locales)("finds only this day and time as shown in %s", (locale) => {
+  // With days, months, hours and minutes that are the same numbers, and a map with an h.
+  const dates = ["05-12", "12-05", "12-12", "12-15", "12-20", "12-25"].flatMap((day) =>
+    ["05-12", "08-14", "18-14", "20-08", "20-14", "20-20"].map((time) => `2026-${day} ${time}-00`),
+  );
+  const all = dates.map((date) => toRow(replay({ date }), locale));
+  for (const row of all) {
+    expect(search(all, row.details[0]!, locale)).toEqual([row]);
+    const others = all.filter((other) => other !== row);
+    expect(search(others, row.details[0]!, locale)).toEqual([]);
+  }
 });
 
 test.each([
   ["en-US", "dec 5, 2026"],
+  ["en-US", "5 dec"],
   ["da-DK", "5. dec. 2026"],
   ["fi-FI", "5.12.2026"],
   ["de-DE", "5.12.2026"],
@@ -162,7 +166,7 @@ test.each([
   const [fifth, ...others] = ["05", "15", "25"].map((day) =>
     toRow(replay({ date: `2026-12-${day} 20-05-00` }), locale),
   );
-  expect(search([fifth!, ...others], query)).toEqual([fifth]);
+  expect(search([fifth!, ...others], query, locale)).toEqual([fifth]);
 });
 
 test.each([
@@ -174,14 +178,24 @@ test.each([
   const [wanted, other] = ["21-14", "20-58"].map((time) =>
     toRow(replay({ date: `2026-12-20 ${time}-00` }), locale),
   );
-  expect(search([wanted!, other!], query)).toEqual([wanted]);
+  expect(search([wanted!, other!], query, locale)).toEqual([wanted]);
+});
+
+test("a day is not found in the month of the ISO date", () => {
+  const [fifth, twelfth] = ["05", "12"].map((day) =>
+    toRow(replay({ date: `2026-12-${day} 20-05-00` }), "en-US"),
+  );
+  expect(search([fifth!, twelfth!], "Dec 12, 2026", "en-US")).toEqual([twelfth]);
+  // Also when no replay is from that day.
+  expect(search([fifth!], "Dec 12, 2026", "en-US")).toEqual([]);
+  expect(search([fifth!, twelfth!], "2026-12-05", "en-US")).toEqual([fifth]);
 });
 
 test("a day in other digits is not found in the year", () => {
   const [fifth, twentieth] = ["05", "20"].map((day) =>
     toRow(replay({ date: `2026-12-${day} 09-05-00` }), "ar-EG"),
   );
-  expect(search([fifth!, twentieth!], "ديسمبر ٢٠")).toEqual([twentieth]);
+  expect(search([fifth!, twentieth!], "ديسمبر ٢٠", "ar-EG")).toEqual([twentieth]);
 });
 
 test("keys stay the same in another list, and are unique for replays with the same path", () => {
