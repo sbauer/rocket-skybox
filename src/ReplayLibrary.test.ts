@@ -1,0 +1,241 @@
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
+import { afterEach, expect, test } from "vitest";
+import type { LibraryReplay } from "./library";
+import ReplayLibrary from "./ReplayLibrary.vue";
+
+enableAutoUnmount(afterEach);
+afterEach(clearMocks);
+
+const HOSTILE = "<img src=x onerror=alert(1)>";
+
+function readable(position: number, fields: object = {}): LibraryReplay {
+  const file = `${position}.replay`;
+  return {
+    position,
+    path: `/d/${file}`,
+    file,
+    modified: null,
+    status: "ok",
+    error: null,
+    name: null,
+    date: "2026-12-20 21-14-00",
+    map: position % 2 ? "street_p" : "Park_P",
+    match_type: "Online",
+    blue_score: 2,
+    blue_score_derived: false,
+    orange_score: 1,
+    orange_score_derived: false,
+    ...fields,
+  };
+}
+
+function unreadable(position: number, file: string): LibraryReplay {
+  return {
+    position,
+    path: `/d/${file}`,
+    file,
+    modified: null,
+    status: "unreadable",
+    error: "damaged",
+    name: null,
+    date: null,
+    map: null,
+    match_type: null,
+    blue_score: null,
+    blue_score_derived: false,
+    orange_score: null,
+    orange_score_derived: false,
+  };
+}
+
+interface Call {
+  command: string;
+  answer: (result: unknown) => Promise<void>;
+  fail: (error: unknown) => Promise<void>;
+}
+
+/** The test answers each command when it wants to. */
+function start(props: { busy?: boolean; current?: string } = {}) {
+  const calls: Call[] = [];
+  mockIPC(
+    (command) =>
+      new Promise((resolve, reject) => {
+        calls.push({
+          command,
+          answer: async (result) => {
+            resolve(result);
+            await flushPromises();
+          },
+          fail: async (error) => {
+            reject(error);
+            await flushPromises();
+          },
+        });
+      }),
+  );
+  const wrapper = mount(ReplayLibrary, {
+    props: { busy: false, ...props },
+    attachTo: document.body,
+  });
+  const [choose, refresh] = wrapper.findAll(".buttons button");
+  return {
+    wrapper,
+    choose: choose!,
+    refresh: refresh!,
+    calls,
+    list: (replays: LibraryReplay[], directory = "/home/Demos") =>
+      calls.at(-1)!.answer({ directory, replays }),
+    status: () => wrapper.get("[role=status]").text(),
+    titles: () => wrapper.findAll(".title").map((title) => title.text()),
+  };
+}
+
+test("lists the replays in the order of the app", async () => {
+  const { wrapper, calls, list, status, titles } = start();
+  expect(status()).toBe("Loading replays...");
+  expect(wrapper.find(".message").exists()).toBe(false);
+  // The first two have the same path, which is rare but possible.
+  await list([readable(1), readable(2, { path: "/d/1.replay" }), readable(3)]);
+  expect(calls.map((call) => call.command)).toEqual(["list_replays"]);
+  expect(titles()).toEqual(["Sovereign Heights", "Beckwith Park", "Sovereign Heights"]);
+  expect(status()).toBe("3 replays in Demos");
+  await wrapper.findAll("li button")[2]!.trigger("click");
+  expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/3.replay" }]]);
+});
+
+test("shows hostile texts only as text", async () => {
+  const { wrapper, list, calls, choose, refresh } = start();
+  const all = { name: HOSTILE, map: HOSTILE, date: HOSTILE, match_type: HOSTILE };
+  await list([readable(1, all), unreadable(2, HOSTILE)], `/${HOSTILE}`);
+  expect(wrapper.find("img").exists()).toBe(false);
+  const [first, second] = wrapper.findAll("li button");
+  expect(first!.text().split(HOSTILE)).toHaveLength(5);
+  expect(second!.text()).toContain(HOSTILE);
+
+  await choose.trigger("click");
+  await calls.at(-1)!.fail(HOSTILE);
+  expect(wrapper.get(".error").text()).toBe(HOSTILE);
+  await refresh.trigger("click");
+  await calls.at(-1)!.fail({ kind: "folder", message: HOSTILE });
+  expect(wrapper.get(".message").text()).toContain(HOSTILE);
+  expect(wrapper.find("img").exists()).toBe(false);
+});
+
+test("an unreadable replay stays in the list and can be tried", async () => {
+  const { wrapper, list } = start();
+  await list([unreadable(1, "broken.replay"), readable(2)]);
+  const row = wrapper.get("li button");
+  expect(row.text()).toContain("broken.replay");
+  expect(row.text()).toContain("Can't be read");
+  await row.trigger("click");
+  expect(wrapper.emitted("open")).toHaveLength(1);
+});
+
+test("marks the current replay, and opens none while another one is opened", async () => {
+  const { wrapper, list } = start({ busy: true, current: "/d/2.replay" });
+  await list([readable(1), readable(2)]);
+  const rows = wrapper.findAll("li button");
+  expect(rows.map((row) => row.attributes("aria-current"))).toEqual(["false", "true"]);
+  await rows[0]!.trigger("click");
+  expect(wrapper.emitted("open")).toBeUndefined();
+});
+
+test("searches, and says when nothing is found", async () => {
+  const { wrapper, list, status, titles } = start();
+  await list([readable(1), readable(2)]);
+  const input = wrapper.get("input");
+  await input.setValue("beck");
+  expect(titles()).toEqual(["Beckwith Park"]);
+  expect(status()).toBe("1 of 2 replays in Demos");
+  await input.setValue("beck private");
+  expect(titles()).toEqual([]);
+  expect(wrapper.get(".message").text()).toContain("Nothing found");
+});
+
+test("500 replays are all there, and can be searched", async () => {
+  const { wrapper, list, status, titles } = start();
+  await list(Array.from({ length: 500 }, (_, index) => readable(index + 1)));
+  expect(titles()).toHaveLength(500);
+  await wrapper.get("input").setValue("beckwith");
+  expect(titles()).toHaveLength(250);
+  expect(status()).toBe("250 of 500 replays in Demos");
+});
+
+test("an empty folder and a missing one look different", async () => {
+  const { wrapper, list, calls, refresh } = start();
+  await list([], "C:\\Games\\Demos");
+  expect(wrapper.get(".message").text()).toContain("No replays here");
+  expect(wrapper.find("[role=alert]").exists()).toBe(false);
+
+  await refresh.trigger("click");
+  await calls.at(-1)!.fail({ kind: "folder", message: "gone" });
+  expect(wrapper.get("[role=alert]").text()).toContain("gone");
+  expect(wrapper.get(".message button").text()).toBe("Choose folder...");
+
+  await refresh.trigger("click");
+  await calls.at(-1)!.fail({ kind: "other", message: "broken" });
+  expect(wrapper.get("[role=alert]").text()).toContain("broken");
+  expect(wrapper.find(".message button").exists()).toBe(false);
+
+  await refresh.trigger("click");
+  await list([readable(1)]);
+  expect(wrapper.find("[role=alert]").exists()).toBe(false);
+});
+
+test("refreshing keeps the list until the new one is there", async () => {
+  const { calls, list, refresh, status, titles } = start();
+  await refresh.trigger("click");
+  expect(calls).toHaveLength(1);
+  await list([readable(1)]);
+
+  await refresh.trigger("click");
+  expect(calls).toHaveLength(2);
+  expect(refresh.attributes("aria-disabled")).toBe("true");
+  expect(status()).toBe("Loading replays...");
+  expect(titles()).toHaveLength(1);
+  await list([readable(1), readable(2)]);
+  expect(refresh.attributes("aria-disabled")).toBe("false");
+  expect(titles()).toHaveLength(2);
+});
+
+test("a new folder replaces a list that is still loading", async () => {
+  const { wrapper, calls, choose, refresh, list, status, titles } = start();
+  await choose.trigger("click");
+  await choose.trigger("click");
+  expect(calls.map((call) => call.command)).toEqual(["list_replays", "choose_replay_folder"]);
+  await calls[1]!.answer(true);
+  expect(calls).toHaveLength(3);
+
+  // The first list ends now, but the second one is still loading.
+  await calls[0]!.fail({ kind: "outdated", message: "A newer list was started" });
+  expect(status()).toBe("Loading replays...");
+  expect(refresh.attributes("aria-disabled")).toBe("true");
+  expect(wrapper.find("[role=alert]").exists()).toBe(false);
+  await list([readable(1)], "/new");
+  expect(status()).toBe("1 replay in new");
+  expect(titles()).toHaveLength(1);
+});
+
+test("choosing no folder changes nothing", async () => {
+  const { wrapper, calls, choose, list, titles } = start();
+  await list([readable(1)]);
+  await wrapper.get("input").setValue("sovereign");
+  await choose.trigger("click");
+  await calls.at(-1)!.answer(false);
+  expect(calls).toHaveLength(2);
+  expect(titles()).toHaveLength(1);
+  expect(wrapper.get("input").element.value).toBe("sovereign");
+});
+
+test("a new folder starts without the old list and search", async () => {
+  const { wrapper, calls, choose } = start();
+  await calls[0]!.fail({ kind: "folder", message: "gone" });
+  const button = wrapper.get<HTMLElement>(".message button");
+  button.element.focus();
+  await button.trigger("click");
+  await calls.at(-1)!.answer(true);
+  expect(wrapper.find(".message").exists()).toBe(false);
+  // The focused button is gone, so the other one has the focus.
+  expect(document.activeElement).toBe(choose.element);
+});

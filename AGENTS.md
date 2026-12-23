@@ -6,7 +6,8 @@ Repository-specific guidelines for working on `rocket-skybox`. The plan and the 
 
 | Path | Content |
 | --- | --- |
-| `src/` | The window: [Vue](https://vuejs.org) 3 single-file components in TypeScript (`<script setup lang="ts">`). `main.ts` starts it, `App.vue` is the top component. |
+| `src/` | The window: [Vue](https://vuejs.org) 3 single-file components in TypeScript (`<script setup lang="ts">`). `main.ts` starts it, `App.vue` is the top component and shows the match. |
+| `src/ReplayLibrary.vue` | The list beside the match, with its search and its messages. `replays.ts` makes the text of each row and searches it, `maps.ts` has the readable map names, and `problems.ts` explains why there is no list. |
 | `src/library.ts` | The commands for the replay library, with the types of their results. |
 | `src/*.test.ts` | Script tests, next to the file they test, with [Vitest](https://vitest.dev). |
 | `tests/` | Script tests of the app's settings. |

@@ -3,18 +3,40 @@ import { clearMocks, mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { afterEach, expect, test } from "vitest";
 import App from "./App.vue";
+import type { LibraryReplay } from "./library";
 
 enableAutoUnmount(afterEach);
 afterEach(clearMocks);
 
-async function versionLine(handler: (command: string) => unknown) {
-  mockIPC(handler);
+const listed: LibraryReplay = {
+  position: 1,
+  path: "/d/a.replay",
+  file: "a.replay",
+  modified: null,
+  status: "ok",
+  error: null,
+  name: "<b>Final</b>",
+  date: "2026-12-20 21-14-00",
+  map: "street_p",
+  match_type: "Online",
+  blue_score: 2,
+  blue_score_derived: false,
+  orange_score: 1,
+  orange_score_derived: false,
+};
+
+async function versionLine(handler: () => unknown) {
+  mockIPC((command) => {
+    if (command === "list_replays") return { directory: "/d", replays: [] };
+    expect(command).toBe("plugin:app|version");
+    return handler();
+  });
   const wrapper = mount(App);
   await flushPromises();
-  return wrapper.get("[role=status]");
+  return wrapper.get("main [role=status]");
 }
 
-/** One use of the button. The test says what the app answers, and when. */
+/** One use of the button, or one click in the list. The test says what the app answers, and when. */
 interface Opening {
   loading: (name: string) => void;
   finish: (name: string | null) => Promise<void>;
@@ -29,9 +51,11 @@ async function settle(answer: () => void) {
 async function start(system = "macos") {
   const openings: Opening[] = [];
   mockIPC((command, payload) => {
-    if (command !== "open_replay") return "1.2.3";
+    if (command === "list_replays") return { directory: "/d", replays: [listed] };
+    if (command === "plugin:app|version") return "1.2.3";
     const { loading, ...others } = payload as { loading: Channel<string> };
-    expect(others).toEqual({});
+    if (command === "open_listed_replay") expect(payload).toEqual({ path: listed.path });
+    else expect([command, others]).toEqual(["open_replay", {}]);
     return new Promise((resolve, reject) => {
       openings.push({
         loading: (name) => loading.onmessage(name),
@@ -43,24 +67,20 @@ async function start(system = "macos") {
   mockConvertFileSrc(system);
   const wrapper = mount(App, { attachTo: document.body });
   await flushPromises();
-  const button = wrapper.get("button");
-  async function open(): Promise<Opening> {
+  const button = wrapper.get("header button");
+  const row = wrapper.get<HTMLElement>("li button");
+  async function open(from = button): Promise<Opening> {
     const before = openings.length;
-    await button.trigger("click");
+    await from.trigger("click");
     expect(openings).toHaveLength(before + 1);
     return openings[before]!;
   }
-  return { wrapper, button, open };
+  return { wrapper, button, row, open, openings };
 }
 
 test("shows the version", async () => {
-  const commands: string[] = [];
-  const line = await versionLine((command) => {
-    commands.push(command);
-    return "1.2.3";
-  });
+  const line = await versionLine(() => "1.2.3");
   expect(line.text()).toBe("Version 1.2.3");
-  expect(commands).toEqual(["plugin:app|version"]);
 });
 
 test("shows an error as text, not as HTML", async () => {
@@ -84,7 +104,7 @@ test.each([
 
   opening.loading("<b>é</b>.replay");
   await flushPromises();
-  expect(wrapper.get("[role=status]").text()).toBe("Loading <b>é</b>.replay");
+  expect(wrapper.get("main [role=status]").text()).toBe("Loading <b>é</b>.replay");
   expect(wrapper.find("b").exists()).toBe(false);
 
   await opening.finish("<b>é</b>.replay");
@@ -92,7 +112,7 @@ test.each([
   expect(frame.attributes("src")).toBe(url);
   expect(frame.attributes("sandbox")).toBe("allow-scripts");
   expect(frame.attributes("title")).toBe("Match <b>é</b>.replay");
-  expect(wrapper.find("[role=status]").exists()).toBe(false);
+  expect(wrapper.find("main [role=status]").exists()).toBe(false);
   expect(button.attributes()).not.toHaveProperty("disabled");
   // So that the keys work without a click.
   expect(document.activeElement).toBe(frame.element);
@@ -151,4 +171,58 @@ test("a late loading message doesn't hide the match", async () => {
   opening.loading("a.replay");
   await flushPromises();
   expect(wrapper.find("iframe").exists()).toBe(true);
+});
+
+test("a click in the list opens that replay", async () => {
+  const { wrapper, row, open } = await start();
+  const opening = await open(row);
+  expect(wrapper.get("main [role=status]").text()).toBe("Loading <b>Final</b>");
+  expect(row.attributes("aria-current")).toBe("true");
+
+  await opening.finish(null);
+  const frame = wrapper.get("iframe");
+  expect(frame.attributes("src")).toBe("match://localhost/1");
+  expect(frame.attributes("title")).toBe("Match <b>Final</b>");
+  expect(document.activeElement).toBe(frame.element);
+
+  // One from the file dialog is not in the list.
+  await (await open()).finish("b.replay");
+  expect(wrapper.get("iframe").attributes("src")).toBe("match://localhost/2");
+  expect(row.attributes("aria-current")).toBe("false");
+});
+
+test("only one replay is opened at a time", async () => {
+  const { button, row, open, openings } = await start();
+  const listedOne = await open(row);
+  expect(button.attributes()).toHaveProperty("disabled");
+  await row.trigger("click");
+  expect(openings).toHaveLength(1);
+  await listedOne.finish(null);
+
+  const picked = await open();
+  await row.trigger("click");
+  expect(openings).toHaveLength(2);
+  await picked.finish(null);
+  await open(row);
+});
+
+test("a listed replay that can't be played keeps its row and the focus", async () => {
+  const { wrapper, row, open } = await start();
+  row.element.focus();
+  await (await open(row)).fail("rocket: <b>unsupported</b>");
+  expect(wrapper.get("main [role=alert]").text()).toContain("rocket: <b>unsupported</b>");
+  expect(row.attributes("aria-current")).toBe("true");
+  expect(document.activeElement).toBe(row.element);
+  await (await open(row)).finish(null);
+  expect(wrapper.find("iframe").exists()).toBe(true);
+});
+
+test("a match doesn't take the focus from the search", async () => {
+  const { wrapper, row, open } = await start();
+  const opening = await open(row);
+  const input = wrapper.get<HTMLInputElement>("input").element;
+  input.focus();
+  await opening.finish(null);
+  await wrapper.get("iframe").trigger("load");
+  expect(document.activeElement).toBe(input);
 });

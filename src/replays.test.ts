@@ -1,0 +1,129 @@
+import { expect, test } from "vitest";
+import type { LibraryReplay, ReadableReplay } from "./library";
+import { parseDate, search, toRow } from "./replays";
+
+function replay(fields: Partial<ReadableReplay> = {}): LibraryReplay {
+  return {
+    position: 1,
+    path: "/d/a.replay",
+    file: "a.replay",
+    modified: "2026-12-20T21:14:00Z",
+    status: "ok",
+    error: null,
+    name: null,
+    date: "2026-12-20 21-14-00",
+    map: "street_p",
+    match_type: "Online",
+    blue_score: 2,
+    blue_score_derived: false,
+    orange_score: 1,
+    orange_score_derived: false,
+    ...fields,
+  };
+}
+
+const row = (fields?: Partial<ReadableReplay>) => toRow(replay(fields), "en-GB");
+
+test.each([
+  ["2026-12-20 21-14-05", "2026-12-20T21:14:05.000Z"],
+  ["2015-09-28:20-01", "2015-09-28T20:01:00.000Z"],
+  ["2024-02-29 00-00-00", "2024-02-29T00:00:00.000Z"],
+])("reads the date %s", (text, iso) => {
+  expect(parseDate(text)?.toISOString()).toBe(iso);
+});
+
+test.each(["", "2025-02-29 10-00-00", "2026-13-01 10-00-00", "2026-12-20 24-00-00", "2026-12-20", "x2026-12-20 21-14-00", "<b>"])(
+  "doesn't guess the date %j",
+  (text) => {
+    expect(parseDate(text)).toBeNull();
+  },
+);
+
+test("shows map, date, mode and score", () => {
+  expect(row()).toMatchObject({
+    title: "Sovereign Heights",
+    name: null,
+    details: ["20 Dec 2026, 21:14", "Online"],
+    score: { blue: "2", orange: "1" },
+  });
+  // Neither format has a time zone, so the time stays as it is on any computer.
+  expect(row({ date: "2015-03-28:20-01" }).details[0]).toBe("28 Mar 2015, 20:01");
+});
+
+test("shows what is known", () => {
+  const nothing = { name: null, date: null, map: null, match_type: null };
+  expect(row({ ...nothing, blue_score: null, orange_score: null })).toMatchObject({
+    title: "Unknown map",
+    name: null,
+    details: ["Unknown date"],
+    score: null,
+  });
+  expect(row({ name: " ", date: "", map: "", match_type: "" })).toMatchObject({
+    title: "Unknown map",
+    name: null,
+    details: ["Unknown date"],
+  });
+  expect(row({ date: "yesterday" }).details[0]).toBe("yesterday");
+  expect(row({ blue_score: 0, orange_score: null }).score).toEqual({ blue: "0", orange: "?" });
+});
+
+test("cuts texts that are far too long", () => {
+  const { name, title, text } = row({ name: "x".repeat(1e6), map: "y".repeat(1e6) });
+  expect(name).toHaveLength(200);
+  expect(title).toHaveLength(200);
+  expect(text.length).toBeLessThan(1000);
+});
+
+const rows = [
+  row({ position: 1, name: "Förbidden <b>Final</b>" }),
+  row({ position: 2, map: "Park_Night_P", date: "2026-12-05 20-58-20", match_type: "Private" }),
+  row({ position: 3, map: "New_Arena_P", date: "2015-09-28:20-01" }),
+  toRow({
+    ...replay(),
+    position: 4,
+    file: "Broken.replay",
+    status: "unreadable",
+    error: "park",
+    name: null,
+    date: null,
+    map: null,
+    match_type: null,
+    blue_score: null,
+    blue_score_derived: false,
+    orange_score: null,
+    orange_score_derived: false,
+  }),
+];
+
+test.each([
+  ["", [1, 2, 3, 4]],
+  ["  ", [1, 2, 3, 4]],
+  // Name, without case and accents.
+  ["FORBIDDEN", [1]],
+  ["förb", [1]],
+  ["<b>", [1]],
+  // Map, by the name in the list.
+  ["beckwith", [2]],
+  ["park_night", []],
+  ["new_arena", [3]],
+  // Mode.
+  ["online", [1, 3]],
+  // Date.
+  ["2026", [1, 2]],
+  ["2026-12", [1, 2]],
+  ["december", [1, 2]],
+  ["20:58", [2]],
+  ["dec 20", [1]],
+  ["dec 5", [2]],
+  ["dec 05", [2]],
+  // Every word, in any order.
+  ["private park dec", [2]],
+  ["private sovereign", []],
+  // Unreadable ones, by file name.
+  ["broken", [4]],
+  // Not a pattern.
+  [".*", []],
+  ["(", [2]],
+])("searching for %j finds %j", (query, expected) => {
+  expect(search(rows, query).map((found) => found.key)).toEqual(expected);
+});

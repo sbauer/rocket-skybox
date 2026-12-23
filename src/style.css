@@ -1,14 +1,51 @@
 :root {
   color-scheme: light dark;
   font: 16px/1.5 system-ui, sans-serif;
+
+  --accent: #2563eb;
+  --blue: #1d4ed8;
+  --current: #2563eb24;
+  --hover: #8080801f;
+  --line: #80808040;
+  --orange: #b45309;
+  --quiet: #595959;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --accent: #7aa2ff;
+    --blue: #8fb0ff;
+    --current: #7aa2ff33;
+    --orange: #ffa35c;
+    --quiet: #ababab;
+  }
 }
 
 body {
   margin: 0;
 }
 
+h2,
+p {
+  margin: 0;
+}
+
+button {
+  padding: 0.25rem 0.75rem;
+  font: inherit;
+}
+
+/* Rows of the list are only blocked for a moment, and would flicker. */
+[aria-disabled="true"]:not(.replay) {
+  opacity: 0.5;
+}
+
 #app {
-  display: flex;
+  display: grid;
   height: 100vh;
-  flex-direction: column;
+  /* With the window's first size, this leaves the match page the 64rem that it needs to
+     show the players beside the field. With the smallest size, it leaves the 36rem that
+     it needs to show its controls in one row. */
+  grid-template-columns: clamp(15rem, 21%, 20rem) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
 }
