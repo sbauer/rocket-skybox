@@ -2,7 +2,7 @@
 
 use std::{
     ffi::OsStr,
-    fs, io,
+    fs, io, mem,
     path::{Path, PathBuf},
     process,
     sync::{Mutex, PoisonError},
@@ -28,9 +28,9 @@ pub const SCHEME: &str = "match";
 #[derive(Default)]
 pub struct MatchPage(Mutex<Option<Vec<u8>>>);
 
-/// The file that was last dropped on the window, until it is opened.
+/// The files of the last drop on the window, until one of them is opened.
 #[derive(Default)]
-pub struct Dropped(Mutex<Option<PathBuf>>);
+pub struct Dropped(Mutex<Vec<PathBuf>>);
 
 /// Only an app that ends while `rocket` runs leaves a folder behind. After this
 /// time, `rocket` is surely done with it.
@@ -55,7 +55,8 @@ pub async fn open_replay<R: Runtime>(
             .add_filter("Rocket League replays", &["replay"])
             .blocking_pick_file()
         else {
-            forget_dropped(&window);
+            // The window ignored what was dropped during the dialog.
+            take_dropped(&window);
             return Ok(None);
         };
         let replay = file.into_path().map_err(|error| error.to_string())?;
@@ -65,21 +66,20 @@ pub async fn open_replay<R: Runtime>(
     .map_err(|error| error.to_string())?
 }
 
-/// Remembers the first replay of the files dropped on the window, and tells the window
-/// to open it with `open_dropped_replay`.
+/// Remembers the files dropped on the window, and tells the window to open one with
+/// `open_dropped_replay`.
 pub fn drop_files<R: Runtime>(window: &Window<R>, files: &[PathBuf]) {
-    // Without a replay, the command says what is wrong with the first file.
-    let Some(file) = files.iter().find(|file| is_replay(file)).or(files.first()) else {
+    if files.is_empty() {
         return;
-    };
+    }
     let state = window.state::<Dropped>();
-    *state.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(file.clone());
+    *state.0.lock().unwrap_or_else(PoisonError::into_inner) = files.to_vec();
     // The window learns that there is a file, but not which one.
     let _ = window.emit_to(window.label(), "replay-dropped", ());
 }
 
-/// Makes the match page of the dropped file, as `open_replay` does for a picked one.
-/// Returns `None` if there is no such file, or if it was opened before.
+/// Makes the match page of the first dropped replay, as `open_replay` does for a picked
+/// one. Returns `None` if nothing was dropped, or if it was opened before.
 ///
 /// The caller can't choose the file, for the same reason as in `open_replay`.
 #[tauri::command]
@@ -88,29 +88,27 @@ pub async fn open_dropped_replay<R: Runtime>(
     loading: Channel<String>,
 ) -> Result<Option<String>, String> {
     spawn_blocking(move || {
-        let state = window.state::<Dropped>();
-        let file = state
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        let Some(file) = file else {
+        let files = take_dropped(&window);
+        let Some(first) = files.first() else {
             return Ok(None);
         };
-        if !is_replay(&file) {
-            return Err(format!("{} is not a .replay file", file_name(&file)));
-        }
-        open_named(&window, &file, &loading).map(Some)
+        // A folder can have such a name too.
+        let mut replays = files
+            .iter()
+            .filter(|file| is_replay(file) && !file.is_dir());
+        let Some(replay) = replays.next() else {
+            return Err(format!("{} is not a .replay file", file_name(first)));
+        };
+        open_named(&window, replay, &loading).map(Some)
     })
     .await
     .map_err(|error| error.to_string())?
 }
 
-/// The window ignores a file that is dropped while it opens another one, so that file
-/// must not be opened later.
-fn forget_dropped<R: Runtime>(window: &WebviewWindow<R>) {
+/// Returns the files of the last drop, and forgets them.
+fn take_dropped<R: Runtime>(window: &WebviewWindow<R>) -> Vec<PathBuf> {
     let state = window.state::<Dropped>();
-    *state.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    mem::take(&mut *state.0.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 fn is_replay(file: &Path) -> bool {
@@ -146,7 +144,8 @@ pub fn open<R: Runtime>(window: &WebviewWindow<R>, replay: &Path) -> Result<(), 
         .app_cache_dir()
         .map_err(|error| format!("The cache folder was not found: {error}"))?;
     let page = make_page(replay, &cache.join("matches"));
-    forget_dropped(window);
+    // The window ignored what was dropped meanwhile, so it must not be opened later.
+    take_dropped(window);
     let page = page?;
     let state = window.state::<MatchPage>();
     *state.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(page);

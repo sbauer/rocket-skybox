@@ -132,15 +132,22 @@ mod tests {
         let replay = folder.join("dropped.replay");
         fs::write(&replay, "not a replay").unwrap();
         let drop = |paths: &[_]| replay::drop_files(&window.as_ref().window(), paths);
-        drop(&[folder.join("notes.txt"), replay]);
+        let archive = folder.join("archive.replay");
+        fs::create_dir(&archive).unwrap();
+        // Of two drops, the last one counts.
+        drop(&[folder.join("gone.replay")]);
+        drop(&[folder.join("notes.txt"), archive.clone(), replay]);
         // This error is from `rocket`, so the file was opened.
         let error = open().unwrap_err().to_string();
+        assert!(error.contains("dropped.replay"), "{error}");
         assert!(error.contains("header data"), "{error}");
         // Each drop opens only once.
         assert_eq!(open().unwrap(), Value::Null);
 
         drop(&[folder.join("notes.txt")]);
         assert_eq!(open().unwrap_err(), "notes.txt is not a .replay file");
+        drop(&[archive]);
+        assert_eq!(open().unwrap_err(), "archive.replay is not a .replay file");
         // Such as text from another program.
         drop(&[]);
         assert_eq!(open().unwrap(), Value::Null);
