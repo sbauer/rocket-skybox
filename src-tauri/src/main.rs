@@ -123,7 +123,8 @@ mod tests {
     #[test]
     fn window_can_open_only_dropped_replays() {
         let folder = super::test_folder("dropped");
-        let window = start(None).1;
+        // So that the page isn't made in the cache folder of the installed app.
+        let window = start(folder.to_str()).1;
         // A caller can't choose the file.
         let args = json!({ "loading": "__CHANNEL__:1", "path": "/a.replay", "file": "/a.replay" });
         let open = || call(&window, "open_dropped_replay", args.clone());
