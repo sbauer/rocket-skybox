@@ -5,8 +5,8 @@ import { mapName } from "./maps";
 
 /** One row of the list. */
 export interface Row {
-  /** Unique in one list. */
-  key: number;
+  /** Unique in one list, and the same for this replay in the next one. */
+  key: string;
   /** For `openListedReplay`. */
   path: string;
   file: string;
@@ -27,8 +27,20 @@ export interface Row {
 /** Far more than fits in a row. Replays can contain texts of any length. */
 const MAX_LENGTH = 200;
 
+export function toRows(replays: LibraryReplay[]): Row[] {
+  const seen = new Map<string, number>();
+  return replays.map((replay) => {
+    const row = toRow(replay);
+    // In rare cases, two replays have the same path. The app opens neither.
+    const number = (seen.get(row.path) ?? 0) + 1;
+    seen.set(row.path, number);
+    return { ...row, key: `${number} ${row.path}` };
+  });
+}
+
 export function toRow(replay: LibraryReplay, locale?: string): Row {
-  const { position: key, path, file } = replay;
+  const { path, file } = replay;
+  const key = path;
   if (replay.status === "unreadable") {
     const title = known(file) ?? file;
     const details = ["Can't be read"];

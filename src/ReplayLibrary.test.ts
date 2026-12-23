@@ -285,3 +285,20 @@ test("the hidden texts scroll with the list, not with the window", async () => {
   // Otherwise, they are placed on the page, and a long list makes it higher than the window.
   expect(getComputedStyle(wrapper.get("li").element).position).toBe("relative");
 });
+
+test("the focus stays on the same replay when a refresh finds a new one", async () => {
+  const { wrapper, list, refresh, titles } = start();
+  const old = readable(1, { path: "/d/old.replay" });
+  const same = { path: "/d/same.replay", map: "cs_p" };
+  await list([old, readable(2, same), readable(3, same)]);
+  wrapper.get<HTMLElement>("li button").element.focus();
+
+  await refresh.trigger("click");
+  const moved = { ...old, position: 2 };
+  await list([readable(1, { path: "/d/new.replay" }), moved, readable(3, same), readable(4, same)]);
+  expect(titles()).toHaveLength(4);
+  const rows = wrapper.findAll("li button");
+  expect(document.activeElement).toBe(rows[1]!.element);
+  await rows[1]!.trigger("click");
+  expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/old.replay" }]]);
+});

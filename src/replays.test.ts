@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { LibraryReplay, ReadableReplay } from "./library";
-import { parseDate, search, toRow } from "./replays";
+import { parseDate, search, toRow, toRows } from "./replays";
 
 function replay(fields: Partial<ReadableReplay> = {}): LibraryReplay {
   return {
@@ -125,7 +125,7 @@ test.each([
   [".*", []],
   ["(", [2]],
 ])("searching for %j finds %j", (query, expected) => {
-  expect(search(rows, query).map((found) => found.key)).toEqual(expected);
+  expect(search(rows, query).map((found) => rows.indexOf(found) + 1)).toEqual(expected);
 });
 
 // These write the time as 20.58, 20:58 and 20 h 58.
@@ -182,4 +182,13 @@ test("a day in other digits is not found in the year", () => {
     toRow(replay({ date: `2026-12-${day} 09-05-00` }), "ar-EG"),
   );
   expect(search([fifth!, twentieth!], "ديسمبر ٢٠")).toEqual([twentieth]);
+});
+
+test("keys stay the same in another list, and are unique for replays with the same path", () => {
+  const same = { path: "/d/same.replay" };
+  const before = [replay(), replay({ ...same, position: 2 }), replay({ ...same, position: 3 })];
+  const after = [replay({ path: "/d/new.replay" }), ...before];
+  const keys = toRows(before).map((row) => row.key);
+  expect(new Set(keys).size).toBe(3);
+  expect(toRows(after).map((row) => row.key).slice(1)).toEqual(keys);
 });

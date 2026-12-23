@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, shallowRef, useTemplateRef } from "vue";
 import { chooseReplayFolder, listReplays, type Library } from "./library";
 import { explain, type Problem } from "./problems";
-import { search, toRow, type Row } from "./replays";
+import { search, toRows, type Row } from "./replays";
 
 // Names and messages come from files of other people, so show them only as text.
 const { current = null, busy } = defineProps<{
@@ -21,7 +21,7 @@ const choosing = ref(false);
 const query = ref("");
 const chooseButton = useTemplateRef("chooseButton");
 
-const rows = computed(() => (library.value?.replays ?? []).map((replay) => toRow(replay)));
+const rows = computed(() => toRows(library.value?.replays ?? []));
 const found = computed(() => search(rows.value, query.value));
 const folder = computed(() => {
   const path = library.value?.directory ?? "";
