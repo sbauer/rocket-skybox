@@ -5,6 +5,13 @@ import { samples, sessions } from "./replays";
 
 enableAutoUnmount(afterEach);
 
+test("each game restarts the one-hour break, so a session can last longer than an hour", () => {
+  const example = samples()[0]!;
+  const rows = ["13:10", "12:10", "11:45", "11:30", "11:15", "11:00"]
+    .map(time => ({ ...example, date: `2026-12-26T${time}` }));
+  expect(sessions(rows)).toEqual([rows.slice(0, 1), rows.slice(1)]);
+});
+
 test("a session can cross midnight but a gap of exactly one hour starts another", () => {
   const example = samples()[0]!;
   const rows = ["2026-12-26T00:40", "2026-12-25T23:41", "2026-12-25T22:41"]
