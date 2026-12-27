@@ -23,7 +23,9 @@ The app is at an early stage. You can [try a test build](#try-a-test-build) or [
 
 ## Try a test build
 
-Sign in to GitHub, open a successful [CI run](https://github.com/sbauer/rocket-skybox/actions/workflows/ci.yml) for `main` and download the artifact for your computer. Unzip it before following the steps below. You don't need Go, Rust or a separate copy of `rocket`.
+Download the file for your computer from the [nightly release](https://github.com/sbauer/rocket-skybox/releases/tag/nightly). It is built from the latest `main` each night that `main` changes, and you don't need a GitHub account. Its files have the same names as the files below, with `nightly` in them.
+
+You can also sign in to GitHub, open a successful [CI run](https://github.com/sbauer/rocket-skybox/actions/workflows/ci.yml) for `main` and download the artifact for your computer. Unzip it before following the steps below. You don't need Go, Rust or a separate copy of `rocket`.
 
 | System | Artifact | How to install |
 | --- | --- | --- |
@@ -33,11 +35,11 @@ Sign in to GitHub, open a successful [CI run](https://github.com/sbauer/rocket-s
 
 These are test builds, not published releases. Check the repository and commit on the run page. Pull request builds can contain unreviewed changes. If you aren't sure about a build, build it yourself from a commit you trust.
 
-Each of these artifacts includes `SHA256SUMS`. To check for a damaged file, open a terminal in the unzipped folder before installing:
+Each of these artifacts includes `SHA256SUMS`. The nightly release has one `SHA256SUMS` for all its files; download it next to your file. To check for a damaged file, open a terminal in the folder with both files (the unzipped folder for an artifact) before installing:
 
-- **Windows (PowerShell)** - Compare `(Get-FileHash *-setup.exe -Algorithm SHA256).Hash` with the hash in `Get-Content SHA256SUMS`, ignoring letter case.
-- **macOS** - Run `shasum -a 256 -c SHA256SUMS`.
-- **Linux** - Run `sha256sum -c SHA256SUMS`.
+- **Windows (PowerShell)** - Compare `(Get-FileHash *-setup.exe -Algorithm SHA256).Hash` with the hash for that file in `Get-Content SHA256SUMS`, ignoring letter case.
+- **macOS** - Run `shasum -a 256 -c --ignore-missing SHA256SUMS`.
+- **Linux** - Run `sha256sum -c --ignore-missing SHA256SUMS`.
 
 The checksum comes from the same download. It doesn't tell you who built the app.
 

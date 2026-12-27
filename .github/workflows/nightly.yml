@@ -1,0 +1,136 @@
+name: Nightly
+
+on:
+  schedule:
+    # 07:00 UTC, early morning in the Americas and Europe.
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even if the nightly already has the latest commit
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Not the same group as ci.yml, which runs inside this workflow and would wait
+# for it forever.
+concurrency:
+  group: nightly-release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check for changes
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          if ! tagged=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" --jq .object.sha 2>/dev/null); then
+            tagged=
+          fi
+          # A failed publish removes SHA256SUMS, so a missing file means the
+          # nightly needs another build even if the tag is up to date.
+          complete=$(gh release view nightly --json isDraft,assets --jq '
+            (.isDraft | not) and ([.assets[].name] | contains([
+              "rocket-skybox-nightly-windows-x64-setup.exe",
+              "rocket-skybox-nightly-macos-arm64.dmg",
+              "rocket-skybox-nightly-linux-x64.AppImage",
+              "SHA256SUMS"]))' 2>/dev/null || echo false)
+          echo "nightly: ${tagged:-none}, complete: $complete, main: $GITHUB_SHA"
+          if [[ "$tagged" == "$GITHUB_SHA" && "$complete" == true && "$FORCE" != true ]]; then
+            echo "The nightly already has this commit."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rocket-skybox-*
+          path: artifacts
+      - name: Check and rename the installers
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir release
+          copy() {
+            local dir=$1 pattern=$2 name=$3
+            local files=("artifacts/$dir"/$pattern)
+            if [[ ${#files[@]} != 1 ]]; then
+              echo "Expected one $pattern in $dir, found ${#files[@]}"
+              exit 1
+            fi
+            (cd "artifacts/$dir" && sha256sum -c SHA256SUMS)
+            cp "${files[0]}" "release/$name"
+          }
+          copy rocket-skybox-windows-x64-installer '*-setup.exe' rocket-skybox-nightly-windows-x64-setup.exe
+          copy rocket-skybox-macos-arm64-installer '*.dmg' rocket-skybox-nightly-macos-arm64.dmg
+          copy rocket-skybox-linux-x64 '*.AppImage' rocket-skybox-nightly-linux-x64.AppImage
+          cd release
+          sha256sum ./* > SHA256SUMS
+          cat SHA256SUMS
+      - name: Update the nightly release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          main=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$main" != "$GITHUB_SHA" ]]; then
+            echo "main has moved on to $main since this run started, so a newer nightly will replace this one."
+            exit 1
+          fi
+          short=${GITHUB_SHA:0:7}
+          rocket=$(gh api "repos/$GITHUB_REPOSITORY/contents/rocket-cli.commit?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw' | tr -d '\r\n')
+          if [[ ! "$rocket" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "rocket-cli.commit doesn't hold a full commit SHA."
+            exit 1
+          fi
+          cat > notes.md <<EOF
+          An automatic build of [\`$short\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA) on \`main\`, made on $(date -u '+%Y-%m-%d'). It bundles \`rocket\` from rocket-cli [\`${rocket:0:7}\`]($GITHUB_SERVER_URL/sbauer/rocket-cli/commit/$rocket).
+
+          This is a test build, not a release, and it changes each night that \`main\` changes. The installers are not signed by a registered developer, so Windows and macOS warn about them. The [README]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY#try-a-test-build) explains how to install them, and how to check \`SHA256SUMS\`. The checksums come from the same place as the files, so they don't tell you who built them.
+
+          Built by [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
+          EOF
+          if gh release view nightly > /dev/null 2>&1; then
+            # If anything below fails, remove SHA256SUMS so that the next night
+            # sees an incomplete nightly and builds it again. SHA256SUMS goes up
+            # last, and the tag moves last.
+            trap 'gh release delete-asset nightly SHA256SUMS --yes || true' ERR
+            gh release upload nightly release/rocket-skybox-nightly-* --clobber
+            gh release upload nightly release/SHA256SUMS --clobber
+            # An interrupted first run can leave a draft without a tag.
+            gh release edit nightly --draft=false --prerelease --target "$GITHUB_SHA" \
+              --title 'Nightly' --notes-file notes.md
+          else
+            gh release create nightly release/* --prerelease --latest=false --target "$GITHUB_SHA" \
+              --title 'Nightly' --notes-file notes.md
+          fi
+          # --target doesn't move a tag that already exists, for example one
+          # left behind by a deleted release.
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true > /dev/null

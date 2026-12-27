@@ -22,6 +22,7 @@ Repository-specific guidelines for working on `rocket-skybox`. The plan and the 
 | `assets/` | Brand assets: README banners, GitHub social preview, square icons, favicons, and `app-icon-1024.png`. |
 | `src-tauri/icons/` | Desktop app icons. Made from `assets/app-icon-1024.png` with `npx tauri icon`, keeping only the listed sizes. |
 | `.github/workflows/ci.yml` | Checks and builds on Windows, macOS and Linux. |
+| `.github/workflows/nightly.yml` | Each night that `main` changed, runs `ci.yml` and puts the installers in the `nightly` pre-release. |
 
 The app version is in `src-tauri/Cargo.toml` only. Replays are read by the `rocket` program from [rocket-cli](https://github.com/sbauer/rocket-cli); don't write replay code here.
 
