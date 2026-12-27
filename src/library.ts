@@ -43,7 +43,7 @@ export interface ReadableReplay extends ReplayFile {
   map: string | null;
   match_type: string | null;
   blue_score: number | null;
-  /** Whether the score was counted from the goals. */
+  /** Whether the score was worked out from the goals or the other score, not recorded. */
   blue_score_derived: boolean;
   orange_score: number | null;
   orange_score_derived: boolean;
