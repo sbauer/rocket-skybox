@@ -210,6 +210,28 @@ function select(row: Row, playNow = playing) {
   selected.value = row.key;
   if (playNow && row.readable) emit("open", row);
 }
+
+// Showing details can move another card or the pane under a stationary pointer.
+// A changed target can also restart the webview's native click count at one.
+let firstClick: { row: Row; x: number; y: number; time: number } | undefined;
+
+function clickRow(row: Row, event: MouseEvent) {
+  if (!playing && !busy && !details.value && event.detail === 1) {
+    firstClick = { row, x: event.clientX, y: event.clientY, time: event.timeStamp };
+  }
+  select(row, playing || (event.detail === 2 && details.value === row));
+}
+
+function followClick(event: MouseEvent) {
+  const first = firstClick;
+  firstClick = undefined;
+  if (!first || playing || !event.detail || first.row !== details.value) return;
+  if (event.detail !== 2 && event.timeStamp - first.time > 500) return;
+  if (Math.hypot(event.clientX - first.x, event.clientY - first.y) > 5) return;
+  event.preventDefault();
+  event.stopPropagation();
+  select(first.row, true);
+}
 </script>
 
 <template>
@@ -227,7 +249,7 @@ function select(row: Row, playNow = playing) {
       <Icon name="settings" /> Settings
     </button>
   </header>
-  <div class="workspace" :class="{ playing }">
+  <div class="workspace" :class="{ playing }" @click.capture="followClick">
     <section v-show="!hidden" class="library" aria-label="Replay library">
       <div class="toolbar">
         <h1>Library <small v-if="library">{{ found.length }}</small></h1>
@@ -268,7 +290,7 @@ function select(row: Row, playNow = playing) {
             <button class="fields replay" :tabindex="row.key === tabStop ? 0 : -1"
               :aria-current="row.key === marked" :aria-disabled="busy || (playing && !row.readable)"
               :title="row.name ? `${row.name}\n${row.file}` : row.file"
-              @focus="focused = row.key" @click="select(row)" @dblclick="!playing && select(row, true)">
+              @focus="focused = row.key" @click="clickRow(row, $event)">
               <span class="date"><strong>{{ row.day }}</strong><small>{{ row.time }}</small></span>
               <span class="map">
                 <strong class="title"><bdi>{{ row.title }}</bdi></strong>

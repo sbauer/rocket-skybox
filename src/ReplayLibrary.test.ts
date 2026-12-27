@@ -103,8 +103,37 @@ test("lists the replays in the order of the app", async () => {
   expect(calls.map((call) => call.command)).toEqual(["list_replays"]);
   expect(titles()).toEqual(["Sovereign Heights", "Beckwith Park", "Sovereign Heights"]);
   expect(status()).toBe("3 replays in Demos");
-  await wrapper.findAll("li button")[2]!.trigger("dblclick");
+  const third = wrapper.findAll("li button")[2]!;
+  await third.trigger("click", { detail: 1 });
+  await third.trigger("click", { detail: 2 });
   expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/3.replay" }]]);
+});
+
+test.each([
+  ["Sessions", 1, ".replay", 1],
+  ["Sessions", 2, "aside h2", 2],
+  ["Table", 2, "aside .close", 1],
+] as const)("a double-click in %s plays the original row after details move the target (%i, %s)", async (layout, index, target, detail) => {
+  const { wrapper, list } = start();
+  await list([readable(1), readable(2), readable(3)]);
+  if (layout === "Table") await wrapper.get(".switch button:last-child").trigger("click");
+  const position = { clientX: index === 1 ? 705 : 1080, clientY: 214 };
+  await wrapper.findAll(".replay")[index]!.trigger("click", { ...position, detail: 1 });
+  expect(wrapper.emitted("open")).toBeUndefined();
+  const second = target === ".replay" ? wrapper.findAll(target)[2]! : wrapper.get(target);
+  await second.trigger("click", { ...position, detail });
+  expect(wrapper.emitted("open")).toMatchObject([[{ path: `/d/${index + 1}.replay` }]]);
+  expect(wrapper.get("aside").text()).toContain(`${index + 1}.replay`);
+});
+
+test("moving the pointer to a different card selects it without playing", async () => {
+  const { wrapper, list } = start();
+  await list([readable(1), readable(2)]);
+  const rows = wrapper.findAll(".replay");
+  await rows[0]!.trigger("click", { detail: 1, clientX: 90 });
+  await rows[1]!.trigger("click", { detail: 1, clientX: 400 });
+  expect(wrapper.get("aside").text()).toContain("2.replay");
+  expect(wrapper.emitted("open")).toBeUndefined();
 });
 
 test("shows hostile texts only as text", async () => {
@@ -191,7 +220,7 @@ test("unreadable files show their names and errors but can't start playback", as
   await row.trigger("click");
   expect(wrapper.get("aside").text()).toContain("damaged");
   expect(wrapper.get("aside .primary").attributes()).toHaveProperty("disabled");
-  await row.trigger("dblclick");
+  await row.trigger("click", { detail: 2 });
   await wrapper.get(".switch button:last-child").trigger("click");
   const other = wrapper.findAll("li button")[2]!;
   expect(other.attributes("title")).toBe(file);
@@ -199,7 +228,7 @@ test("unreadable files show their names and errors but can't start playback", as
   expect(wrapper.get("aside").text()).toContain(file);
   expect(wrapper.find("img").exists()).toBe(false);
   expect(wrapper.emitted("open")).toBeUndefined();
-  await wrapper.get("li button").trigger("dblclick");
+  await wrapper.get("li button").trigger("keydown", { key: "Enter" });
   expect(wrapper.emitted("open")).toHaveLength(1);
 });
 
@@ -364,7 +393,7 @@ test.each(["before", "after"])("an old list that arrives %s the new one is ignor
   await list();
   if (when === "after") await old();
   expect(status()).toBe("1 replay in new");
-  await wrapper.get("li button").trigger("dblclick");
+  await wrapper.get("li button").trigger("keydown", { key: "Enter" });
   expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/3.replay" }]]);
 });
 
@@ -407,7 +436,7 @@ test("the focus stays on the same replay when a refresh finds a new one", async 
   expect(titles()).toHaveLength(4);
   const rows = wrapper.findAll("li button");
   expect(document.activeElement).toBe(rows[1]!.element);
-  await rows[1]!.trigger("dblclick");
+  await rows[1]!.trigger("keydown", { key: "Enter" });
   expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/old.replay" }]]);
 });
 
