@@ -70,6 +70,7 @@ function onMessage({ data, source }: MessageEvent) {
 
 function onKey(event: KeyboardEvent) {
   if (event.key !== "Escape" || event.repeat || event.defaultPrevented || !playing.value) return;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (event.target instanceof HTMLInputElement || document.querySelector("dialog[open]")) return;
   void back();
 }

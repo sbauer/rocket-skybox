@@ -210,6 +210,23 @@ test("bounds the rendered and searchable roster for a damaged replay", async () 
   expect(wrapper.find(".replay").exists()).toBe(false);
 });
 
+test("a named replay without mode or size has no leading separator or empty summary", async () => {
+  const { wrapper, list } = start();
+  await list([readable(1, { match_type: null, name: "Overtime" })]);
+  expect(wrapper.get(".map small").text()).toBe("Overtime");
+  await wrapper.get(".replay").trigger("click");
+  expect(wrapper.findAll("aside p").every((p) => p.text())).toBe(true);
+});
+
+test("an unreadable card does not intercept a second click on the details pane", async () => {
+  const { wrapper, list } = start();
+  await list([unreadable(1, "broken.replay")]);
+  await wrapper.get(".replay").trigger("click", { detail: 1 });
+  await wrapper.get("aside .close").trigger("click", { detail: 1 });
+  expect(wrapper.find("aside").exists()).toBe(false);
+  expect(wrapper.emitted("open")).toBeUndefined();
+});
+
 test("unreadable files show their names and errors but can't start playback", async () => {
   const { wrapper, list } = start();
   const file = `${HOSTILE.repeat(10)}.replay`;
@@ -446,7 +463,8 @@ test("vertical arrows stay in the same column and stop at the first and last gri
   const cards = wrapper.findAll<HTMLElement>(".replay");
   // The test DOM has no layout. Model two rows of three cards.
   cards.forEach(({ element }, i) => {
-    element.getBoundingClientRect = () => new DOMRect((i % 3) * 240, Math.floor(i / 3) * 150, 230, 140);
+    const top = Math.floor(i / 3) * 150 + (i % 3) * 0.5;
+    element.getBoundingClientRect = () => new DOMRect((i % 3) * 240, top, 230, 140);
   });
   const top = cards[1]!;
   const bottom = cards[4]!;

@@ -222,6 +222,7 @@ dialog label { display: grid; grid-template-columns: 30% 1fr; align-items: cente
 .message p { margin: 10px auto 16px; max-width: 50ch; white-space: pre-line; color: var(--quiet) }
 .message button { display: inline-flex; margin: 4px }
 .playing .library { flex: 0 0 clamp(240px, 21%, 320px); border-right: 1px solid var(--line) }
+.playing .unreadable { color: var(--quiet); cursor: default; background: var(--panel) }
 .playing .replay {
   height: auto;
   padding: 10px 12px;

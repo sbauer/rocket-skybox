@@ -120,9 +120,9 @@ function moveFocus(event: KeyboardEvent) {
       let line: number | undefined;
       for (let i = at + direction; buttons[i]; i += direction) {
         const rect = buttons[i]!.getBoundingClientRect();
-        if (rect.top === here.top) continue;
+        if (Math.abs(rect.top - here.top) < 2) continue;
         line ??= rect.top;
-        if (rect.top !== line) break;
+        if (Math.abs(rect.top - line) >= 2) break;
         if (Math.abs(rect.left - here.left) < distance) {
           moves[event.key] = i;
           distance = Math.abs(rect.left - here.left);
@@ -217,7 +217,7 @@ function select(row: Row, playNow = playing) {
 let firstClick: { row: Row; x: number; y: number; time: number } | undefined;
 
 function clickRow(row: Row, event: MouseEvent) {
-  if (!playing && !busy && !details.value && event.detail === 1) {
+  if (row.readable && !playing && !busy && !details.value && event.detail === 1) {
     firstClick = { row, x: event.clientX, y: event.clientY, time: event.timeStamp };
   }
   select(row, playing || (event.detail === 2 && details.value === row));
@@ -289,14 +289,17 @@ function followClick(event: MouseEvent) {
           </li>
           <li v-for="row in group" :key="row.key" :class="{ single: group.length === 1 }">
             <button class="fields replay" :tabindex="row.key === tabStop ? 0 : -1"
+              :class="{ unreadable: !row.readable }"
               :aria-current="row.key === marked" :aria-disabled="busy || (playing && !row.readable)"
               :title="row.name ? `${row.name}\n${row.file}` : row.file"
               @focus="focused = row.key" @click="clickRow(row, $event)">
               <span class="date"><strong>{{ row.day }}</strong><small>{{ row.time }}</small></span>
               <span class="map">
                 <strong class="title"><bdi>{{ row.title }}</bdi></strong>
-                <small><bdi>{{ row.readable ? row.details[1] : row.details[0] }}</bdi>
-                  {{ row.teamSize }}<bdi v-if="row.name"> · {{ row.name }}</bdi>
+                <small>
+                  <bdi>{{ row.readable ? row.details[1] : row.details[0] }}</bdi>
+                  {{ row.teamSize }}<template v-if="row.name && (row.details[1] || row.teamSize)"> · </template>
+                  <bdi v-if="row.name">{{ row.name }}</bdi>
                 </small>
               </span>
               <span class="roster" :title="row.teams.map(team => `${team.label}: ${team.names.join(', ')}`).join('\n')">
@@ -362,7 +365,7 @@ function followClick(event: MouseEvent) {
         <div><span>Blue</span>{{ details.score.blue }}</div>
         <div><span>Orange</span>{{ details.score.orange }}</div>
       </div>
-      <p>{{ details.match.join(" · ") }}</p>
+      <p v-if="details.match.length">{{ details.match.join(" · ") }}</p>
       <button class="primary" tabindex="0" :disabled="busy || !details.readable" @click="select(details, true)">
         <Icon name="play" /> Play replay
       </button>

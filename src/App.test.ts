@@ -354,6 +354,18 @@ test("hiding the list keeps the focus where it can be used", async () => {
   expect(document.activeElement).toBe(frame);
 });
 
+test("only plain Escape returns to the library from the window", async () => {
+  const { wrapper, row, open } = await start();
+  await (await open(row)).finish(null);
+  const toggle = wrapper.get(".toggle");
+  for (const modifier of ["altKey", "ctrlKey", "metaKey", "shiftKey"]) {
+    await toggle.trigger("keydown", { key: "Escape", [modifier]: true });
+    expect(wrapper.find("iframe").exists()).toBe(true);
+  }
+  await toggle.trigger("keydown", { key: "Escape" });
+  expect(wrapper.find("iframe").exists()).toBe(false);
+});
+
 test("Escape from the playing frame restores Table, search, details and keyboard focus", async () => {
   const { wrapper, row, open } = await start();
   await wrapper.get(".switch button:last-child").trigger("click");
