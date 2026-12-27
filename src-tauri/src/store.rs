@@ -1,0 +1,650 @@
+//! What the user adds to recordings: stars, notes, names and tags, in a SQLite database.
+//! It is the only copy, so nothing here may delete it or start again with an empty one.
+//!
+//! All functions wait for the disk, so don't call them on the thread of the window.
+
+// `expect` also reports when this is no longer needed.
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "issue #51 connects it to the replay list")
+)]
+
+use std::{
+    fmt, fs, io,
+    path::Path,
+    sync::{Mutex, MutexGuard, PoisonError},
+    thread,
+    time::{Duration, Instant},
+};
+
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+};
+
+/// Each one brings a database from the version of its index to the next one. Don't
+/// change one that was released, because databases that already have it skip it.
+const MIGRATIONS: &[&str] = &["
+    CREATE TABLE recordings (id INTEGER PRIMARY KEY AUTOINCREMENT) STRICT;
+    -- One recording can have several, such as its ID and the fingerprint from before
+    -- the ID could be read.
+    CREATE TABLE identities (
+        kind TEXT NOT NULL,
+        value TEXT NOT NULL CHECK (value <> ''),
+        recording INTEGER NOT NULL REFERENCES recordings ON DELETE RESTRICT,
+        PRIMARY KEY (kind, value)
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX identities_recording ON identities (recording);
+    CREATE TABLE annotations (
+        recording INTEGER PRIMARY KEY REFERENCES recordings ON DELETE RESTRICT,
+        favorite INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1)),
+        note TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL DEFAULT '',
+        revision INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+    CREATE TABLE recording_tags (
+        recording INTEGER NOT NULL REFERENCES recordings ON DELETE RESTRICT,
+        tag TEXT NOT NULL CHECK (tag <> ''),
+        PRIMARY KEY (recording, tag)
+    ) STRICT, WITHOUT ROWID;
+"];
+
+/// How long to wait for another running copy of the app.
+const BUSY: Duration = Duration::from_secs(5);
+
+#[derive(Debug)]
+pub enum Error {
+    /// A later version of the app wrote the database.
+    Newer,
+    Damaged(String),
+    /// The folder's file system can't keep changes safe the way `open` needs it.
+    Unsupported,
+    ReadOnly,
+    Folder(io::Error),
+    Database(rusqlite::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Newer => write!(
+                f,
+                "A newer version of Rocket Skybox saved the stars and notes. Update the app to use them"
+            ),
+            Self::Damaged(error) => {
+                write!(
+                    f,
+                    "The file with the stars and notes is damaged, and was left as it is: {error}"
+                )
+            }
+            Self::Unsupported => write!(
+                f,
+                "Stars and notes can't be saved safely on the drive of the app's data"
+            ),
+            Self::ReadOnly => write!(f, "The file with the stars and notes is write-protected"),
+            Self::Folder(error) => write!(
+                f,
+                "The folder for the stars and notes can't be used: {error}"
+            ),
+            Self::Database(error) => {
+                write!(f, "The stars and notes can't be read or saved: {error}")
+            }
+        }
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        match error.sqlite_error_code() {
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => {
+                Self::Damaged(error.to_string())
+            }
+            _ => Self::Database(error),
+        }
+    }
+}
+
+pub struct Store(Mutex<Connection>);
+
+/// The key of a recording in the database. It never changes and is never used again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Recording(i64);
+
+/// All that the user added to a recording. Without anything, it is the default.
+#[derive(Debug, Default, PartialEq)]
+pub struct Annotations {
+    pub favorite: bool,
+    pub note: String,
+    pub name: String,
+    /// Sorted, and each only once. Upper and lower case are different.
+    pub tags: Vec<String>,
+    /// Every saved edit of the recording adds 1.
+    pub revision: i64,
+}
+
+/// Changes one thing, so that it can't undo a change of another one.
+pub enum Edit<'a> {
+    Favorite(bool),
+    /// An empty text removes it. The same goes for `Name`.
+    Note(&'a str),
+    Name(&'a str),
+    AddTag(&'a str),
+    RemoveTag(&'a str),
+}
+
+impl Store {
+    /// Opens the database, and creates or upgrades it if needed. If this fails, what
+    /// was saved is still there.
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        Self::open_with(path, MIGRATIONS)
+    }
+
+    fn open_with(path: &Path, migrations: &[&str]) -> Result<Self, Error> {
+        fs::create_dir_all(path.parent().unwrap_or(path)).map_err(Error::Folder)?;
+        let mut db = Connection::open(path)?;
+        // SQLite would read it, but leave read-only files beside it. With those, nothing
+        // can be saved, even when the database can be written again.
+        if db.is_readonly("main")? {
+            return Err(Error::ReadOnly);
+        }
+        db.busy_timeout(BUSY)?;
+        // First, because choosing the journal already changes the file.
+        if version(&db)? > migrations.len() {
+            return Err(Error::Newer);
+        }
+        let check: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+        if check != "ok" {
+            return Err(Error::Damaged(check));
+        }
+        if use_wal(&db)? != "wal" {
+            return Err(Error::Unsupported);
+        }
+        // These are only for this connection. Without `fullfsync`, which other systems
+        // ignore, macOS can leave a saved change in the memory of the drive.
+        db.execute_batch(
+            "PRAGMA synchronous = FULL;
+             PRAGMA fullfsync = ON;
+             PRAGMA checkpoint_fullfsync = ON;
+             PRAGMA foreign_keys = ON;",
+        )?;
+        loop {
+            let upgrade = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Another running copy of the app can have upgraded it by now.
+            let version = version(&upgrade)?;
+            if version > migrations.len() {
+                return Err(Error::Newer);
+            }
+            let Some(migration) = migrations.get(version) else {
+                break;
+            };
+            upgrade.execute_batch(migration)?;
+            upgrade.pragma_update(None, "user_version", version as i64 + 1)?;
+            upgrade.commit()?;
+        }
+        Ok(Self(Mutex::new(db)))
+    }
+
+    fn db(&self) -> MutexGuard<'_, Connection> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Does all of `change` or, after an error, nothing. Returns when it is on the disk.
+    fn write<T>(
+        &self,
+        change: impl FnOnce(&Transaction) -> rusqlite::Result<T>,
+    ) -> Result<T, Error> {
+        let mut db = self.db();
+        // Takes the lock for writing at once. Later, SQLite may not wait for it.
+        let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let result = change(&transaction)?;
+        transaction.commit()?;
+        Ok(result)
+    }
+
+    /// Finds the recording with this identity, or adds one. `kind` says what `value` is,
+    /// so that different kinds can't be mixed up.
+    pub fn recording(&self, kind: &str, value: &str) -> Result<Recording, Error> {
+        self.write(|db| {
+            let find = "SELECT recording FROM identities WHERE kind = ?1 AND value = ?2";
+            let found = db.query_row(find, [kind, value], |row| row.get(0));
+            if let Some(id) = found.optional()? {
+                return Ok(Recording(id));
+            }
+            db.execute("INSERT INTO recordings DEFAULT VALUES", [])?;
+            let id = db.last_insert_rowid();
+            db.execute(
+                "INSERT INTO identities (kind, value, recording) VALUES (?1, ?2, ?3)",
+                params![kind, value, id],
+            )?;
+            Ok(Recording(id))
+        })
+    }
+
+    /// Returns the new revision once the edit is saved. After an error, nothing changed.
+    pub fn edit(&self, Recording(id): Recording, edit: Edit) -> Result<i64, Error> {
+        self.write(|db| {
+            db.execute(
+                "INSERT INTO annotations (recording) VALUES (?1) ON CONFLICT DO NOTHING",
+                [id],
+            )?;
+            match edit {
+                Edit::Favorite(favorite) => db.execute(
+                    "UPDATE annotations SET favorite = ?2 WHERE recording = ?1",
+                    params![id, favorite],
+                ),
+                Edit::Note(note) => db.execute(
+                    "UPDATE annotations SET note = ?2 WHERE recording = ?1",
+                    params![id, note],
+                ),
+                Edit::Name(name) => db.execute(
+                    "UPDATE annotations SET name = ?2 WHERE recording = ?1",
+                    params![id, name],
+                ),
+                Edit::AddTag(tag) => db.execute(
+                    "INSERT INTO recording_tags (recording, tag) VALUES (?1, ?2)
+                     ON CONFLICT DO NOTHING",
+                    params![id, tag],
+                ),
+                Edit::RemoveTag(tag) => db.execute(
+                    "DELETE FROM recording_tags WHERE recording = ?1 AND tag = ?2",
+                    params![id, tag],
+                ),
+            }?;
+            db.query_row(
+                "UPDATE annotations SET revision = revision + 1 WHERE recording = ?1
+                 RETURNING revision",
+                [id],
+                |row| row.get(0),
+            )
+        })
+    }
+
+    pub fn annotations(&self, Recording(id): Recording) -> Result<Annotations, Error> {
+        let mut db = self.db();
+        // So that the tags belong to the same revision.
+        let db = db.transaction()?;
+        let found = db.query_row(
+            "SELECT favorite, note, name, revision FROM annotations WHERE recording = ?1",
+            [id],
+            |row| {
+                Ok(Annotations {
+                    favorite: row.get("favorite")?,
+                    note: row.get("note")?,
+                    name: row.get("name")?,
+                    tags: Vec::new(),
+                    revision: row.get("revision")?,
+                })
+            },
+        );
+        let mut annotations = found.optional()?.unwrap_or_default();
+        annotations.tags = db
+            .prepare("SELECT tag FROM recording_tags WHERE recording = ?1 ORDER BY tag")?
+            .query_map([id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(annotations)
+    }
+}
+
+/// Returns the journal that the database has now. SQLite doesn't wait here while another
+/// copy of the app does the same, so this waits instead.
+fn use_wal(db: &Connection) -> rusqlite::Result<String> {
+    let start = Instant::now();
+    loop {
+        let journal = db.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0));
+        match &journal {
+            Err(error)
+                if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && start.elapsed() < BUSY =>
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            _ => return journal,
+        }
+    }
+}
+
+/// How many of the migrations the database has.
+fn version(db: &Connection) -> Result<usize, Error> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    usize::try_from(version).map_err(|_| Error::Damaged(format!("it has version {version}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        env,
+        io::{BufRead, BufReader},
+        path::PathBuf,
+        process::{Command, Stdio},
+    };
+
+    use super::*;
+    use crate::test_folder;
+
+    fn start(test: &str) -> (PathBuf, PathBuf) {
+        let folder = test_folder(test);
+        // The app's data folder doesn't exist at first.
+        let path = folder.join("data").join("library.sqlite3");
+        (folder, path)
+    }
+
+    fn recording(store: &Store, value: &str) -> Recording {
+        store.recording("test", value).unwrap()
+    }
+
+    #[test]
+    fn edits_are_kept() {
+        let (folder, path) = start("store edits");
+        let store = Store::open(&path).unwrap();
+        let a = recording(&store, "a");
+        let b = recording(&store, "b");
+        assert_eq!(store.annotations(a).unwrap(), Annotations::default());
+        let note = "'); DROP TABLE annotations; --\n🚀 é";
+        let edits = [
+            Edit::Favorite(true),
+            Edit::Note(note),
+            Edit::Name("Final"),
+            Edit::AddTag("save"),
+            Edit::AddTag("clutch"),
+            Edit::AddTag("save"),
+        ];
+        for (n, edit) in edits.into_iter().enumerate() {
+            assert_eq!(store.edit(a, edit).unwrap(), n as i64 + 1);
+        }
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        assert_eq!(recording(&store, "a"), a);
+        assert_ne!(store.recording("other", "a").unwrap(), a);
+        let expected = Annotations {
+            favorite: true,
+            note: note.into(),
+            name: "Final".into(),
+            tags: vec!["clutch".into(), "save".into()],
+            revision: 6,
+        };
+        assert_eq!(store.annotations(a).unwrap(), expected);
+        assert_eq!(store.annotations(b).unwrap(), Annotations::default());
+
+        for edit in [
+            Edit::Favorite(false),
+            Edit::Note(""),
+            Edit::Name(""),
+            Edit::RemoveTag("save"),
+            Edit::RemoveTag("clutch"),
+        ] {
+            store.edit(a, edit).unwrap();
+        }
+        drop(store);
+        let cleared = Annotations {
+            revision: 11,
+            ..Default::default()
+        };
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.annotations(a).unwrap(), cleared);
+        drop(store);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The test below can't notice if one of these is missing: the system keeps the
+    /// changes of a killed process. They matter when the power fails.
+    #[test]
+    fn connection_waits_for_the_disk() {
+        let (folder, path) = start("store settings");
+        // The second time, the database exists.
+        for _ in 0..2 {
+            let store = Store::open(&path).unwrap();
+            let db = store.db();
+            let get = |name: &str| {
+                db.query_row(&format!("PRAGMA {name}"), [], |row| {
+                    row.get::<_, rusqlite::types::Value>(0)
+                })
+                .unwrap()
+            };
+            assert_eq!(get("journal_mode"), "wal".to_string().into());
+            for (name, value) in [
+                ("synchronous", 2),
+                ("fullfsync", 1),
+                ("checkpoint_fullfsync", 1),
+                ("foreign_keys", 1),
+            ] {
+                assert_eq!(get(name), value.into(), "{name}");
+            }
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn saved_edits_survive_a_killed_process() {
+        const PATH: &str = "SKYBOX_TEST_STORE";
+        // This test starts itself again as the process to kill.
+        if let Some(path) = env::var_os(PATH) {
+            let store = Store::open(Path::new(&path)).unwrap();
+            let a = recording(&store, "a");
+            let b = recording(&store, "b");
+            for edit in [
+                Edit::Favorite(true),
+                Edit::Note("first"),
+                Edit::AddTag("clutch"),
+            ] {
+                store.edit(a, edit).unwrap();
+            }
+            for edit in [
+                Edit::Favorite(true),
+                Edit::Note("gone"),
+                Edit::Favorite(false),
+                Edit::Note(""),
+            ] {
+                store.edit(b, edit).unwrap();
+            }
+            let _ = store.write(|db| {
+                db.execute("UPDATE annotations SET note = 'half', favorite = 0", [])?;
+                db.execute("DELETE FROM recording_tags", [])?;
+                println!("\nready");
+                thread::sleep(Duration::from_secs(60));
+                Ok(())
+            });
+            return;
+        }
+        let (folder, path) = start("store killed");
+        let name = "store::tests::saved_edits_survive_a_killed_process";
+        let mut child = Command::new(env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(PATH, &path)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let ready = lines.any(|line| line.is_ok_and(|line| line == "ready"));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(ready);
+
+        let store = Store::open(&path).unwrap();
+        let expected = Annotations {
+            favorite: true,
+            note: "first".into(),
+            tags: vec!["clutch".into()],
+            revision: 3,
+            ..Default::default()
+        };
+        let a = recording(&store, "a");
+        assert_eq!(store.annotations(a).unwrap(), expected);
+        let cleared = Annotations {
+            revision: 4,
+            ..Default::default()
+        };
+        let b = recording(&store, "b");
+        assert_eq!(store.annotations(b).unwrap(), cleared);
+        drop(store);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn upgrades_keep_everything_even_if_they_fail() {
+        let (folder, path) = start("store upgrade");
+        let store = Store::open(&path).unwrap();
+        let a = recording(&store, "a");
+        store.edit(a, Edit::Note("keep")).unwrap();
+        drop(store);
+
+        let mut migrations = MIGRATIONS.to_vec();
+        migrations.push("DELETE FROM annotations; SELECT * FROM missing;");
+        assert!(Store::open_with(&path, &migrations).is_err());
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.annotations(a).unwrap().note, "keep");
+        drop(store);
+
+        migrations.pop();
+        migrations.push("ALTER TABLE annotations ADD COLUMN later TEXT;");
+        for _ in 0..2 {
+            let store = Store::open_with(&path, &migrations).unwrap();
+            assert_eq!(version(&store.db()).unwrap(), migrations.len());
+            assert_eq!(store.annotations(a).unwrap().note, "keep");
+        }
+
+        // Now it is too new for this version of the app.
+        let before = fs::read(&path).unwrap();
+        assert!(matches!(Store::open(&path), Err(Error::Newer)));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let store = Store::open_with(&path, &migrations).unwrap();
+        assert_eq!(store.annotations(a).unwrap().note, "keep");
+        drop(store);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn damaged_databases_are_left_alone() {
+        let (folder, path) = start("store damaged");
+        let store = Store::open(&path).unwrap();
+        let a = recording(&store, "a");
+        store.edit(a, Edit::Note(&"x".repeat(20_000))).unwrap();
+        drop(store);
+        let good = fs::read(&path).unwrap();
+        let mut broken = good.clone();
+        broken[4096..8192].fill(0xAA);
+        let text = b"not a database ".repeat(500);
+        for content in [broken, text] {
+            fs::write(&path, &content).unwrap();
+            let error = Store::open(&path).err().unwrap();
+            assert!(matches!(error, Error::Damaged(_)), "{error}");
+            assert_eq!(fs::read(&path).unwrap(), content);
+        }
+        fs::write(&path, good).unwrap();
+        Store::open(&path).unwrap();
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn failed_edits_change_nothing_and_can_be_repeated() {
+        let (folder, path) = start("store failed");
+        let store = Store::open(&path).unwrap();
+        let a = recording(&store, "a");
+        store.edit(a, Edit::Note("before")).unwrap();
+        let unchanged = || {
+            let found = store.annotations(a).unwrap();
+            assert_eq!((&*found.note, found.revision), ("before", 1));
+        };
+
+        // Another program has the database.
+        store.db().busy_timeout(Duration::ZERO).unwrap();
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(store.edit(a, Edit::Note("after")).is_err());
+        unchanged();
+        other.execute_batch("ROLLBACK").unwrap();
+
+        // The disk is full.
+        let limit = |pages: i64| {
+            let sql = format!("PRAGMA max_page_count = {pages}");
+            let set = store.db().query_row(&sql, [], |row| row.get::<_, i64>(0));
+            set.unwrap();
+        };
+        limit(1);
+        assert!(store.edit(a, Edit::Note(&"x".repeat(100_000))).is_err());
+        unchanged();
+        limit(1_000_000);
+
+        // Only the commit itself fails.
+        let result = store.write(|db| {
+            db.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+            db.execute("UPDATE annotations SET note = 'after'", [])?;
+            db.execute("INSERT INTO annotations (recording) VALUES (999)", [])
+        });
+        assert!(result.is_err());
+        unchanged();
+
+        assert!(store.edit(Recording(999), Edit::Favorite(true)).is_err());
+        assert!(store.edit(a, Edit::AddTag("")).is_err());
+        assert!(store.recording("test", "").is_err());
+        unchanged();
+        assert_eq!(store.edit(a, Edit::Note("after")).unwrap(), 2);
+        assert_eq!(store.annotations(a).unwrap().note, "after");
+        drop((store, other));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn unusable_files_are_errors() {
+        let (folder, path) = start("store unusable");
+        fs::write(folder.join("data"), "a file, not a folder").unwrap();
+        assert!(matches!(Store::open(&path), Err(Error::Folder(_))));
+
+        let path = folder.join("library.sqlite3");
+        let store = Store::open(&path).unwrap();
+        let a = recording(&store, "a");
+        store.edit(a, Edit::Note("keep")).unwrap();
+        drop(store);
+        let writable = fs::metadata(&path).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&path, read_only).unwrap();
+        assert!(matches!(Store::open(&path), Err(Error::ReadOnly)));
+        fs::set_permissions(&path, writable).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.annotations(a).unwrap().note, "keep");
+        assert_eq!(store.edit(a, Edit::Note("after")).unwrap(), 2);
+        drop(store);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn copies_of_the_app_can_start_and_save_at_once() {
+        let (folder, path) = start("store copies");
+        thread::scope(|scope| {
+            for copy in 0..4 {
+                let path = &path;
+                scope.spawn(move || {
+                    let store = Store::open(path).unwrap();
+                    let a = recording(&store, "a");
+                    for n in 0..10 {
+                        let tag = format!("{copy} {n}");
+                        store.edit(a, Edit::AddTag(&tag)).unwrap();
+                    }
+                });
+            }
+        });
+        let store = Store::open(&path).unwrap();
+        let found = store.annotations(recording(&store, "a")).unwrap();
+        assert_eq!((found.tags.len(), found.revision), (40, 40));
+        drop(store);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn recordings_with_edits_can_not_be_deleted() {
+        let (folder, path) = start("store delete");
+        let store = Store::open(&path).unwrap();
+        let a = recording(&store, "a");
+        store.edit(a, Edit::Favorite(true)).unwrap();
+        for sql in [
+            "DELETE FROM recordings",
+            "DELETE FROM identities; DELETE FROM recordings",
+        ] {
+            assert!(store.write(|db| db.execute_batch(sql)).is_err());
+        }
+        assert_eq!(recording(&store, "a"), a);
+        assert!(store.annotations(a).unwrap().favorite);
+        drop(store);
+        fs::remove_dir_all(folder).unwrap();
+    }
+}
