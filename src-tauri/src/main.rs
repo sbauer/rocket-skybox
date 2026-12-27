@@ -4,6 +4,7 @@
 mod library;
 mod replay;
 mod rocket;
+mod store;
 
 use tauri::{DragDropEvent, WindowEvent};
 use tauri_plugin_window_state::StateFlags;
