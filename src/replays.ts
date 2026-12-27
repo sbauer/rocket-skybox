@@ -190,7 +190,11 @@ function asciiDigit(digit: string): string {
 export function search(rows: Row[], query: string, locale?: string): Row[] {
   const tests: Test[] = [];
   const normalized = plain(query).trim();
-  let rest = normalized;
+  // A displayed length such as ~12:09 is never the replay's clock time.
+  let rest = normalized.replace(/(^|[\s,])~(\d+:\d*)(?=$|[\s,])/g, (_, _separator, duration: string) => {
+    tests.push((_text, row) => row.duration.startsWith(duration));
+    return " ";
+  });
   // Every day and time has a digit, so other searches don't need the lists of them.
   const hasDigit = /\d/.test(rest);
   const years = new Set(rows.map((row) => row.isoDay.slice(0, 4)).filter(Boolean));
@@ -258,18 +262,19 @@ function whole(phrase: string): RegExp {
 function matchTest(word: string, before = "", after = "", alone: boolean): (row: Row) => boolean {
   if (/^\d+$/.test(word)) {
     if (alone) return (row) => row.playerNames.includes(word);
-    const phrases: RegExp[] = [];
-    if (/\p{L}/u.test(before)) phrases.push(whole(`${before} ${word}`));
-    if (/\p{L}/u.test(after)) phrases.push(whole(`${word} ${after}`));
-    return (row) => phrases.some((phrase) => row.playerNames.some((name) => phrase.test(name)));
+    const prefix = /\p{L}/u.test(before) ? `${before} ${word}` : "";
+    const suffix = /\p{L}/u.test(after) ? whole(`${word} ${after}`) : null;
+    return (row) => row.playerNames.some((name) =>
+      (prefix !== "" && name.includes(prefix)) || suffix?.test(name),
+    );
   }
   const size = /^\d+v\d*$/.test(word);
-  const duration = /^~?\d+:\d*$/.test(word) ? word.replace(/^~/, "") : "";
-  const letters = /\p{L}/u.test(word);
+  const duration = /^\d+:\d*$/.test(word);
+  const player = !/\d/.test(word) || /\p{L}/u.test(word);
   return (row) =>
     (size && row.teamSize.startsWith(word)) ||
-    (duration !== "" && row.duration.startsWith(duration)) ||
-    (letters && row.playerNames.some((name) => name.includes(word)));
+    (duration && row.duration.startsWith(word)) ||
+    (player && row.playerNames.some((name) => name.includes(word)));
 }
 
 /** Looks at one of the texts of a row, and at its clock time and ISO day. */
