@@ -86,6 +86,12 @@ h1 small { background: var(--hover); padding: 3px 8px; font-weight: 650; letter-
 .switch { padding: 3px; background: var(--hover); border-radius: 9px; gap: 0 }
 .switch button { min-height: 29px; padding: 5px 10px; border: none; color: var(--quiet); background: transparent; border-radius: 6px }
 .switch button[aria-pressed="true"] { background: var(--panel); color: var(--ink); box-shadow: 0 1px 3px #081b3726 }
+.perspective, .perspective label, .tally { display: flex; align-items: center; gap: 8px }
+.perspective { padding: 0 var(--pad) 12px; color: var(--quiet); font-size: 13px; flex-wrap: wrap }
+.perspective select { color: var(--ink); max-width: clamp(140px, 24vw, 240px) }
+.perspective .hint { font-size: 12px }
+.tally { gap: 10px }
+.record { font-size: 12px; font-weight: 650; color: var(--quiet) }
 .chips { padding: 0 var(--pad) 10px; flex-wrap: wrap; max-height: 88px; overflow: auto }
 .chips button { min-height: 26px; padding: 4px 8px; font-size: 12px; background: var(--current); color: var(--accent); border: none }
 .chips bdi, .status, .fields > span, .fields strong, .fields small {
@@ -197,7 +203,7 @@ li { position: relative; min-width: 0 }
 @container (max-width: 615px) {
   .switch { margin-right: auto }
   .switch button, .toolbar > button, .toolbar select { padding-inline: 6px }
-  .toolbar h1:has(+ .switch), .table .duration { display: none }
+  .toolbar h1:has(+ .switch), .table .duration, .perspective .hint { display: none }
   .table .fields { grid-template-columns: 23% minmax(0, 1fr) 23% 16%; font-size: 12px }
 }
 aside, dialog { overflow: auto; overflow-wrap: anywhere; padding: 20px var(--pad) }
@@ -205,7 +211,7 @@ aside { width: clamp(328px, 29vw, 428px); border-left: 1px solid var(--line) }
 aside .close { float: right; padding: 5px; border: 0 }
 aside p, dialog p { color: var(--quiet); margin: 8px 0; font-size: 13px }
 aside .primary { width: 100% }
-aside section, dialog h3 { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px }
+aside section, aside .saved-by, dialog h3 { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px }
 .stadium {
   display: flex;
   justify-content: space-around;

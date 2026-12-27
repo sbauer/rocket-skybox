@@ -3,6 +3,20 @@
 import type { LibraryReplay } from "./library";
 import { mapName } from "./maps";
 
+export interface RowPlayer {
+  id: string | null;
+  name: string;
+  team: 0 | 1 | null;
+  bot: boolean;
+}
+
+export interface RowTeam {
+  label: string;
+  team: 0 | 1 | null;
+  names: string[];
+  players: { id: string | null; label: string }[];
+}
+
 /** One row of the list. */
 export interface Row {
   /** Unique in one list, and the same for this replay in the next one. */
@@ -19,11 +33,15 @@ export interface Row {
   played: number | null;
   day: string;
   time: string;
-  result: string;
+  winner: 0 | 1 | null;
+  savedBy: string | null;
+  savedByTeam: 0 | 1 | null;
   forfeit: boolean;
   error: string | null;
-  match: string[];
-  teams: { label: string; names: string[] }[];
+  players: RowPlayer[];
+  /** True when a damaged replay exceeded the bounded player roster. */
+  rosterTruncated: boolean;
+  teams: RowTeam[];
   score: { blue: string; orange: string } | null;
   readable: boolean;
   /**
@@ -62,9 +80,9 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
     const texts = [plain(title)];
     const others = { name: null, score: null, readable: false, clock: "", isoDay: "" };
     return {
-      key, path, file, title, details, match: [], teams: [], texts, ...others,
-      played: null, day: "", time: "", result: "", forfeit: false, error: replay.error,
-      teamSize: "", duration: "", playerNames: [],
+      key, path, file, title, details, players: [], rosterTruncated: false, teams: [], texts, ...others,
+      played: null, day: "", time: "", winner: null, savedBy: null, savedByTeam: null,
+      forfeit: false, error: replay.error, teamSize: "", duration: "", playerNames: [],
     };
   }
   const map = known(replay.map);
@@ -78,25 +96,42 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
   // Formatted at once, some web views put an "at" between them.
   const shownDate = clock === "" ? day : `${day}, ${clock}`;
   const details = mode === null ? [shownDate] : [shownDate, mode];
-  const { team_size: size, length_seconds: seconds, winner, saved_by_team: saver } = replay;
+  const { team_size: size, length_seconds: seconds } = replay;
+  const winner = replay.winner === 0 || replay.winner === 1 ? replay.winner : null;
+  const savedBy = known(replay.saved_by);
+  const savedByTeam =
+    replay.saved_by_team === 0 || replay.saved_by_team === 1 ? replay.saved_by_team : null;
   const teamSize = size !== null && size > 0 ? `${size}v${size}` : "";
   const duration = seconds === null ? "" : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-  const result = winner === null || saver === null ? "" : winner === saver ? "Saver: win" : "Saver: loss";
   const finish = replay.forfeit ? "Forfeit" : "";
-  const match = [teamSize, duration && `~${duration}`, result, finish].filter(Boolean);
-  const blueTeam = { label: "Blue", names: [] as string[] };
-  const orangeTeam = { label: "Orange", names: [] as string[] };
-  const other = { label: "Unknown team", names: [] as string[] };
-  const players = replay.players.slice(0, MAX_PLAYERS);
+  const blueTeam: RowTeam = { label: "Blue", team: 0, names: [], players: [] };
+  const orangeTeam: RowTeam = { label: "Orange", team: 1, names: [], players: [] };
+  const other: RowTeam = { label: "Unknown team", team: null, names: [], players: [] };
+  const rawPlayers = replay.players.slice(0, MAX_PLAYERS);
+  const players: RowPlayer[] = [];
   const playerNames: string[] = [];
-  for (const player of players) {
-    const team = player.team === 0 ? blueTeam : player.team === 1 ? orangeTeam : other;
-    const name = known(player.name);
-    if (name) playerNames.push(plain(name));
-    team.names.push(name && player.is_bot ? `${name} (bot)` : name ?? "?");
+  for (const player of rawPlayers) {
+    const teamIndex = player.team === 0 ? 0 : player.team === 1 ? 1 : null;
+    const team = teamIndex === 0 ? blueTeam : teamIndex === 1 ? orangeTeam : other;
+    const playerName = known(player.name);
+    const bot = player.is_bot === true;
+    const id = typeof player.id === "string" && player.id !== "" ? player.id : null;
+    if (playerName) playerNames.push(plain(playerName));
+    const display = playerName && bot ? `${playerName} (bot)` : playerName ?? "?";
+    players.push({ id, name: playerName ?? "", team: teamIndex, bot });
+    team.names.push(display);
+    team.players.push({ id, label: display });
   }
   const teams = [blueTeam, orangeTeam, other].filter((team) => team.names.length > 0);
-  if (players.length < replay.players.length) teams.push({ label: "More players", names: ["…"] });
+  const rosterTruncated = rawPlayers.length < replay.players.length;
+  if (rosterTruncated) {
+    teams.push({
+      label: "More players",
+      team: null,
+      names: ["…"],
+      players: [{ id: null, label: "…" }],
+    });
+  }
   const { blue_score: blue, orange_score: orange } = replay;
   const score =
     blue === null && orange === null
@@ -104,8 +139,8 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
       : { blue: String(blue ?? "?"), orange: String(orange ?? "?") };
   // With the long form, "December" finds a replay too.
   const days = time === null ? [day] : [day, formatLongDay(time, locale)];
-  const bot = players.some((p) => p.is_bot) ? "bot" : "";
-  const others = [title, name, mode, result, finish, bot].map((text) => plain(text ?? ""));
+  const bot = players.some((p) => p.bot) ? "bot" : "";
+  const others = [title, name, mode, finish, bot].map((text) => plain(text ?? ""));
   const searched = {
     teamSize, duration, playerNames,
     texts: days.map((day) => [...others, plain(day)].join("\n")),
@@ -113,8 +148,9 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
     isoDay: time?.toISOString().slice(0, 10) ?? "",
   };
   return {
-    key, path, file, title, name, details, match, teams, score, readable: true, ...searched,
-    played: time?.getTime() ?? null, day, time: clock, result, forfeit: !!replay.forfeit, error: null,
+    key, path, file, title, name, details, players, rosterTruncated, teams, score, readable: true,
+    ...searched, played: time?.getTime() ?? null, day, time: clock, winner, savedBy, savedByTeam,
+    forfeit: !!replay.forfeit, error: null,
   };
 }
 
@@ -212,7 +248,12 @@ function asciiDigit(digit: string): string {
  * must fit the same form of the day: "12. Dezember" must not find 05.12.2026, where 12 is
  * the month. `locale` is the one of the rows.
  */
-export function search(rows: Row[], query: string, locale?: string): Row[] {
+export function search(
+  rows: Row[],
+  query: string,
+  locale?: string,
+  extra?: (row: Row) => string,
+): Row[] {
   const tests: Test[] = [];
   const normalized = plain(query).trim();
   // A displayed length such as ~12:09 is never the replay's clock time.
@@ -243,9 +284,17 @@ export function search(rows: Row[], query: string, locale?: string): Row[] {
   for (const [index, word] of words.entries()) {
     const general = wordTest(word);
     const match = matchTest(word, words[index - 1], words[index + 1], word === normalized);
-    tests.push((text, row) => general(text, row) || match(row));
+    const outcome = outcomeTest(word);
+    tests.push((text, row, extraWords) => general(text, row, extraWords) || match(row) || outcome(extraWords));
   }
-  return rows.filter((row) => row.texts.some((text) => tests.every((test) => test(text, row))));
+  return rows.filter((row) => {
+    const extraWords = extra
+      ? plain(extra(row))
+          .split(/[\s:]+/)
+          .filter(Boolean)
+      : [];
+    return row.texts.some((text) => tests.every((test) => test(text, row, extraWords)));
+  });
 }
 
 const lists = new Map<string, string[]>();
@@ -302,8 +351,14 @@ function matchTest(word: string, before = "", after = "", alone: boolean): (row:
     (player && row.playerNames.some((name) => name.includes(word)));
 }
 
-/** Looks at one of the texts of a row, and at its clock time and ISO day. */
-type Test = (text: string, row: Row) => boolean;
+/** Looks at one of the texts of a row, its clock time, ISO day, and outcome words. */
+type Test = (text: string, row: Row, extraWords: string[]) => boolean;
+
+/** Matches outcome words from the start so substrings like "now" don't match "unknown". */
+function outcomeTest(word: string): (extraWords: string[]) => boolean {
+  const prefix = word.replace(/(.)[.:]$/, "$1");
+  return (extraWords) => extraWords.some((item) => item.startsWith(prefix));
+}
 
 function wordTest(word: string): Test {
   // A short number is mostly a day or a month, and some languages put a period after it.
