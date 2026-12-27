@@ -1,6 +1,7 @@
 import type { UnreadableReplay } from "../src/library";
 
 export const unknownMatch = {
+  replay_id: null,
   team_size: null,
   length_seconds: null,
   winner: null,
