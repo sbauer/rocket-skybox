@@ -21,10 +21,19 @@ const listed: LibraryReplay = {
   date: "2026-12-20 21-14-00",
   map: "street_p",
   match_type: "Online",
+  team_size: null,
+  length_seconds: null,
   blue_score: 2,
   blue_score_derived: false,
   orange_score: 1,
   orange_score_derived: false,
+  winner: null,
+  winner_derived: false,
+  forfeit: null,
+  saved_by: null,
+  saved_by_team: null,
+  saved_by_team_derived: false,
+  players: [],
 };
 
 async function versionLine(handler: () => unknown) {

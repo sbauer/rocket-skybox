@@ -58,10 +58,32 @@ struct Replay {
     date: Option<String>,
     map: Option<String>,
     match_type: Option<String>,
+    team_size: Option<i64>,
+    length_seconds: Option<i64>,
     blue_score: Option<i64>,
     blue_score_derived: bool,
     orange_score: Option<i64>,
     orange_score_derived: bool,
+    winner: Option<i64>,
+    winner_derived: bool,
+    forfeit: Option<bool>,
+    saved_by: Option<String>,
+    saved_by_team: Option<i64>,
+    saved_by_team_derived: bool,
+    players: Vec<Player>,
+}
+
+/// `rocket` also gives the platform and the account numbers. The window doesn't need them.
+#[derive(Debug, Serialize, Deserialize)]
+struct Player {
+    name: Option<String>,
+    team: Option<i64>,
+    score: Option<i64>,
+    goals: Option<i64>,
+    assists: Option<i64>,
+    saves: Option<i64>,
+    shots: Option<i64>,
+    is_bot: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -330,8 +352,21 @@ mod tests {
         "position": 1, "path": "/d/a.replay", "file": "a.replay",
         "modified": "2026-12-20T21:14:00Z", "status": "ok", "error": null,
         "name": null, "date": "2026-12-20 21-14-00", "map": "street_p",
-        "match_type": "Online", "blue_score": 2, "blue_score_derived": false,
-        "orange_score": 0, "orange_score_derived": true
+        "match_type": "Online", "team_size": 1, "length_seconds": 372,
+        "blue_score": 2, "blue_score_derived": false,
+        "orange_score": 0, "orange_score_derived": true,
+        "winner": 0, "winner_derived": true, "forfeit": null,
+        "saved_by": "Player 1", "saved_by_team": 0, "saved_by_team_derived": true,
+        "players": [
+            {
+                "name": "Player 1", "team": 0, "score": 320, "goals": 2, "assists": 0,
+                "saves": 1, "shots": 4, "is_bot": false
+            },
+            {
+                "name": null, "team": null, "score": null, "goals": null, "assists": null,
+                "saves": null, "shots": null, "is_bot": null
+            }
+        ]
     }"#;
 
     #[test]
@@ -339,6 +374,63 @@ mod tests {
         let result = serde_json::to_value(parse(&json(1, READABLE)).unwrap()).unwrap();
         let replay: serde_json::Value = serde_json::from_str(READABLE).unwrap();
         let expected = serde_json::json!({ "directory": "/d", "replays": [replay] });
+        assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn unknown_values_stay_different_from_zero_and_false() {
+        // A loss without goals, saved by one of two players with the same name.
+        let known = r#"{
+            "position": 1, "path": "/d/a.replay", "file": "a.replay", "modified": null,
+            "status": "ok", "error": null, "name": "", "date": null, "map": null,
+            "match_type": null, "team_size": 0, "length_seconds": 0,
+            "blue_score": 0, "blue_score_derived": false,
+            "orange_score": 1, "orange_score_derived": false,
+            "winner": 1, "winner_derived": false, "forfeit": false,
+            "saved_by": "Same", "saved_by_team": null, "saved_by_team_derived": false,
+            "players": [
+                {
+                    "name": "Same", "team": 0, "score": 0, "goals": 0, "assists": 0,
+                    "saves": 0, "shots": 0, "is_bot": false
+                },
+                {
+                    "name": "Same", "team": 1, "score": null, "goals": null, "assists": null,
+                    "saves": null, "shots": null, "is_bot": true
+                }
+            ]
+        }"#;
+        let unknown = r#"{
+            "position": 2, "path": "/d/b.replay", "file": "b.replay", "modified": null,
+            "status": "ok", "error": null, "name": null, "date": null, "map": null,
+            "match_type": null, "team_size": null, "length_seconds": null,
+            "blue_score": null, "blue_score_derived": false,
+            "orange_score": null, "orange_score_derived": false,
+            "winner": null, "winner_derived": false, "forfeit": null,
+            "saved_by": null, "saved_by_team": null, "saved_by_team_derived": false,
+            "players": []
+        }"#;
+        let unreadable = unknown
+            .replace(
+                r#""ok", "error": null"#,
+                r#""unreadable", "error": "damaged""#,
+            )
+            .replace("b.replay", "c.replay");
+        assert!(unreadable.contains("damaged"));
+        for replay in [known, unknown, &unreadable] {
+            let result = serde_json::to_value(parse(&json(1, replay)).unwrap()).unwrap();
+            let expected: serde_json::Value = serde_json::from_str(replay).unwrap();
+            assert_eq!(result["replays"][0], expected);
+        }
+    }
+
+    #[test]
+    fn accounts_do_not_reach_the_window() {
+        let accounts = r#""is_bot": false, "platform": "OnlinePlatform_Steam",
+            "online_id": "1234567890", "epic_account_id": "abcdef""#;
+        let replay = READABLE.replace(r#""is_bot": false"#, accounts);
+        assert!(replay.contains("1234567890"));
+        let result = serde_json::to_value(parse(&json(1, &replay)).unwrap()).unwrap();
+        let expected = serde_json::to_value(parse(&json(1, READABLE)).unwrap()).unwrap();
         assert_eq!(result, expected);
     }
 
@@ -547,6 +639,7 @@ mod tests {
         assert_eq!(Path::new(&replay.path), second.join("kaputt ü.replay"));
         assert!(replay.error.as_ref().unwrap().contains("header data"));
         assert!(replay.modified.is_some());
+        assert!(replay.players.is_empty());
         assert_eq!(library.find(&replay.path).unwrap(), replay.path);
         fs::remove_dir_all(folder).unwrap();
     }
