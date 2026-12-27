@@ -77,3 +77,7 @@ This starts the app. The first time, it also downloads and builds `rocket`, whic
 CI also builds the packages on pull requests, manual runs and tags like `v0.1.0` or `v0.1.0-test.1`. The version inside the app comes from `src-tauri/Cargo.toml`, not the tag. CI checks the bundled `rocket` from each package and saves the files as workflow artifacts. It doesn't create a GitHub release.
 
 Rocket Skybox is unofficial and not affiliated with Psyonix or Epic Games.
+
+## License
+
+[MIT](LICENSE)
