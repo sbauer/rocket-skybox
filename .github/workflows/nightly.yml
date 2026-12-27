@@ -99,17 +99,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # Publish even if main has moved on since this run started, because
-          # the next night builds the newer commit. Only an older commit than
-          # the published nightly, like a rerun of an old run, is left out.
-          # Runs publish one at a time, through the concurrency group.
-          if tagged=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" --jq .object.sha 2>/dev/null); then
-            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$tagged...$GITHUB_SHA" --jq .status)
-            if [[ "$status" == behind ]]; then
-              echo "::notice::The nightly already has ${tagged:0:7}, which is newer than ${GITHUB_SHA:0:7}, so it stays."
-              exit 0
-            fi
-          fi
           short=${GITHUB_SHA:0:7}
           rocket=$(gh api "repos/$GITHUB_REPOSITORY/contents/rocket-cli.commit?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw' | tr -d '\r\n')
           if [[ ! "$rocket" =~ ^[0-9a-f]{40}$ ]]; then
