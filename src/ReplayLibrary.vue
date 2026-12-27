@@ -386,7 +386,7 @@ function followClick(event: MouseEvent) {
               <small>
                 {{
                   group.rows.length < group.total
-                    ? `${group.rows.length} of ${group.total} ${group.total === 1 ? "replay" : "replays"}`
+                    ? `${group.rows.length} of ${group.total} replays`
                     : `${group.rows.length} ${group.rows.length === 1 ? "replay" : "replays"}`
                 }}
               </small>

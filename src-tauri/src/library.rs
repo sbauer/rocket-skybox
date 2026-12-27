@@ -309,18 +309,14 @@ fn persisted_secret(path: &Path) -> Option<[u8; 32]> {
             let _ = fs::remove_file(&temp);
             read_secret(path)
         }
-        // Filesystems without hard links fall back to an atomic rename.
-        Err(error) if error.kind() == io::ErrorKind::Unsupported => match fs::rename(&temp, path) {
+        // Filesystems without hard links (including FAT returning EPERM) fall back to rename.
+        Err(_) => match fs::rename(&temp, path) {
             Ok(()) => Some(secret),
             Err(_) => {
                 let _ = fs::remove_file(&temp);
                 None
             }
         },
-        Err(_) => {
-            let _ = fs::remove_file(&temp);
-            None
-        }
     }
 }
 
@@ -651,7 +647,7 @@ fn parse(json: &[u8], secret: &[u8; 32]) -> Result<Replays, ListError> {
     // Omit serde value excerpts so malformed account/online IDs never leak to the window.
     let invalid = |error: serde_json::Error| {
         let message = error.to_string();
-        if message.contains("missing field") {
+        if message.starts_with("missing field") {
             ListError::other(format!("The replay list is not valid: {message}"))
         } else {
             ListError::other(format!(

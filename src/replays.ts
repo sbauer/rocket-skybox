@@ -356,7 +356,7 @@ type Test = (text: string, row: Row, extraWords: string[]) => boolean;
 
 /** Matches outcome words from the start so substrings like "now" don't match "unknown". */
 function outcomeTest(word: string): (extraWords: string[]) => boolean {
-  const prefix = word.replace(/(.)\.$/, "$1");
+  const prefix = word.replace(/(.)[.:]$/, "$1");
   return (extraWords) => extraWords.some((item) => item.startsWith(prefix));
 }
 

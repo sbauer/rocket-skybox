@@ -173,6 +173,8 @@ test("searches both rosters and shows the saver's result only when Saver perspec
   expect(wrapper.findAll(".replay")[0]!.text()).not.toContain("Saver:");
   await wrapper.get('[aria-label="Viewing as"]').setValue("saver");
   expect(wrapper.findAll(".replay")[1]!.text()).not.toContain("Saver:");
+  await wrapper.get("input").setValue("saver: win");
+  expect(wrapper.findAll(".replay")).toHaveLength(1);
   await wrapper.get("input").setValue("nova img 2v2 6:09 win forfeit");
   expect(wrapper.findAll(".replay")).toHaveLength(1);
   const row = wrapper.get(".replay");
