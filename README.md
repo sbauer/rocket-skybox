@@ -12,12 +12,34 @@ Select a replay to watch it, or open any other `.replay` file with **Open replay
 
 **Hide list**, or `Ctrl+B` (`Cmd+B` on macOS), gives the match the whole width. In the list, the up and down arrow keys move between the replays, and Enter opens one. The app remembers the size and position of its window, and whether the list is hidden.
 
-The app is at an early stage. The [plan](https://github.com/sbauer/rocket-skybox/issues/1) shows what comes next.
+The app is at an early stage. You can [try a test build](#try-a-test-build) or [build it yourself](#build-it-yourself). The [plan](https://github.com/sbauer/rocket-skybox/issues/1) shows what comes next.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/window-light.png">
   <img src="docs/window.png" alt="The replay list beside a match in 3D">
 </picture>
+
+## Try a test build
+
+Sign in to GitHub, open a successful [CI run](https://github.com/sbauer/rocket-skybox/actions/workflows/ci.yml) for `main` and download the artifact for your computer. Unzip it before following the steps below. You don't need Go, Rust or a separate copy of `rocket`.
+
+| System | Artifact | How to install |
+| --- | --- | --- |
+| Windows (x64) | `rocket-skybox-windows-x64-installer` | Run the `-setup.exe` file. It includes the offline WebView2 installer for computers without the runtime. |
+| macOS (Apple silicon) | `rocket-skybox-macos-arm64-installer` | Open the `.dmg`, drag Rocket Skybox to Applications and eject the disk image. |
+| Linux (x64) | `rocket-skybox-linux-x64` | In the unzipped folder, run `chmod +x *.AppImage`. Move the `.AppImage` to a folder of your choice and open it. |
+
+These are test builds, not published releases. Windows SmartScreen may warn about the unsigned installer. The macOS app has an ad-hoc signature, not a Developer ID signature or notarization, so Gatekeeper may block it. Check the repository and commit on the run page. Pull request builds can contain unreviewed changes. If you aren't sure about a build, build it yourself from a commit you trust.
+
+Each of these artifacts includes `SHA256SUMS`. To check for a damaged file, open a terminal in the unzipped folder before installing:
+
+- **Windows (PowerShell)** - Compare `(Get-FileHash *-setup.exe -Algorithm SHA256).Hash` with the hash in `Get-Content SHA256SUMS`, ignoring letter case.
+- **macOS** - Run `shasum -a 256 -c SHA256SUMS`.
+- **Linux** - Run `sha256sum -c SHA256SUMS`.
+
+The checksum comes from the same download. It doesn't tell you who built the app.
+
+To try the app without an installer, `rocket-skybox-windows-x64` contains two programs to keep in the same folder, and `rocket-skybox-macos-arm64` contains a `.tar.gz` file to unpack.
 
 ## Build it yourself
 
@@ -39,20 +61,10 @@ This starts the app. The first time, it also downloads and builds `rocket`, whic
 
 | System | Command | Result, in `src-tauri/target/release` |
 | --- | --- | --- |
-| Windows | `npm run build -- --no-bundle` | `rocket-skybox.exe` and `rocket.exe`, which belong in the same folder |
-| macOS | `npm run build -- --bundles app` | `bundle/macos/Rocket Skybox.app` |
+| Windows | `npm run build -- --bundles nsis` | `bundle/nsis/*-setup.exe` |
+| macOS | `npm run build -- --ci --bundles app,dmg` | `bundle/macos/Rocket Skybox.app` and `bundle/dmg/*.dmg` |
 | Linux | `npm run build -- --bundles appimage` | `bundle/appimage/*.AppImage` |
 
-## Builds from CI
-
-Each [CI run](https://github.com/sbauer/rocket-skybox/actions/workflows/ci.yml) keeps the app for Windows (x64), macOS (Apple silicon) and Linux (x64) as artifacts, for testing. Downloading them needs a GitHub account.
-
-Runs for pull requests keep artifacts too, and those contain code that may not have been reviewed. The builds are not signed by a registered developer, so nothing in the app itself shows who made it. Before you start one, check on the run's page that it ran for the `main` branch of this repository, and that its commit is the one you expect.
-
-Windows and macOS warn about these builds or refuse to open them. The missing signature is one reason, but the warning doesn't tell you that it is the only one. If you are not sure about a build, make it yourself from a commit you trust, as described above.
-
-- **Windows:** unpack the `.zip` file, and keep both programs in the same folder.
-- **macOS:** unpack the `.tar.gz` file.
-- **Linux:** make the file executable with `chmod +x`.
+CI also builds the packages on pull requests, manual runs and tags like `v0.1.0` or `v0.1.0-test.1`. The version inside the app comes from `src-tauri/Cargo.toml`, not the tag. CI checks the bundled `rocket` from each package and saves the files as workflow artifacts. It doesn't create a GitHub release.
 
 Rocket Skybox is unofficial and not affiliated with Psyonix or Epic Games.

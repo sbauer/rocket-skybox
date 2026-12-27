@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-test.[0-9]+']
   pull_request:
   workflow_dispatch:
 
@@ -24,26 +25,28 @@ jobs:
         include:
           - name: Windows
             os: windows-latest
-            build: --no-bundle
+            bundles: nsis
+            installer: nsis/*-setup.exe
             artifact: rocket-skybox-windows-x64
-            rocket: src-tauri/target/release/rocket.exe
+            rocket: installed/rocket.exe
             path: |
               src-tauri/target/release/rocket-skybox.exe
               src-tauri/target/release/rocket.exe
           - name: macOS
             os: macos-latest
-            build: --bundles app
+            bundles: app,dmg
+            installer: dmg/*.dmg
             artifact: rocket-skybox-macos-arm64
-            rocket: src-tauri/target/release/bundle/macos/Rocket Skybox.app/Contents/MacOS/rocket
+            rocket: installed/Rocket Skybox.app/Contents/MacOS/rocket
             path: Rocket-Skybox.app.tar.gz
           # An AppImage needs at least the glibc of the system it was built on,
           # so this is the oldest one with WebKitGTK 4.1.
           - name: Linux
             os: ubuntu-22.04
-            build: --bundles appimage
+            bundles: appimage
+            installer: appimage/*.AppImage
             artifact: rocket-skybox-linux-x64
             rocket: squashfs-root/usr/bin/rocket
-            path: src-tauri/target/release/bundle/appimage/*.AppImage
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,12 +90,46 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked
       - name: Build the app
-        run: npm run build -- --ci ${{ matrix.build }} -- --locked
+        run: npm run build -- --ci --bundles ${{ matrix.bundles }} -- --locked
+      - name: Collect the installer and its SHA-256 checksum
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=(src-tauri/target/release/bundle/${{ matrix.installer }})
+          if [[ ${#files[@]} != 1 ]]; then
+            echo "Expected one installer, found ${#files[@]}"
+            exit 1
+          fi
+          mkdir installer
+          cp "${files[0]}" installer/
+          cd installer
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            shasum -a 256 ./* > SHA256SUMS
+          else
+            sha256sum ./* > SHA256SUMS
+          fi
+      - name: Install the Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-Item installer/*-setup.exe
+          $result = Start-Process -FilePath $setup.FullName -ArgumentList '/S', "/D=$PWD\installed" -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Setup failed: $($result.ExitCode)" }
+          Get-Item installed/rocket-skybox.exe -ErrorAction Stop
+      - name: Copy the macOS app from the disk image
+        if: runner.os == 'macOS'
+        run: |
+          mkdir installed
+          hdiutil attach installer/*.dmg -readonly -nobrowse -mountpoint "$RUNNER_TEMP/skybox"
+          trap 'hdiutil detach "$RUNNER_TEMP/skybox"' EXIT
+          ditto "$RUNNER_TEMP/skybox/Rocket Skybox.app" "installed/Rocket Skybox.app"
+          codesign --verify --deep --strict "installed/Rocket Skybox.app"
       - name: Unpack the AppImage
         if: runner.os == 'Linux'
         run: |
-          chmod +x src-tauri/target/release/bundle/appimage/*.AppImage
-          src-tauri/target/release/bundle/appimage/*.AppImage --appimage-extract > /dev/null
+          chmod +x installer/*.AppImage
+          installer/*.AppImage --appimage-extract > /dev/null
+          test -x squashfs-root/usr/bin/rocket-skybox
       - name: Run rocket from the built app
         shell: bash
         env:
@@ -106,7 +143,13 @@ jobs:
         if: runner.os == 'macOS'
         run: tar -czf Rocket-Skybox.app.tar.gz -C src-tauri/target/release/bundle/macos "Rocket Skybox.app"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.path
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.path }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.path && format('{0}-installer', matrix.artifact) || matrix.artifact }}
+          path: installer/
           if-no-files-found: error
