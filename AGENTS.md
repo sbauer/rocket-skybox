@@ -18,6 +18,7 @@ Repository-specific guidelines for working on `rocket-skybox`. The plan and the 
 | `src-tauri/src/` | The app, in Rust. `replay.rs` has the command that opens a replay, and serves the match page. `library.rs` has the commands for the replay library. `store.rs` has the database for stars and notes. `rocket.rs` runs the `rocket` program. `shortcut.js` runs in the window and in the match's frame. |
 | `src-tauri/binaries/` | The built `rocket` program (not committed). |
 | `src-tauri/tauri.conf.json` | Window, content security policy and packaging. |
+| `src-tauri/tauri.nightly.conf.json` | The nightly's own name and identifier, so that it doesn't share data with a release. Everything else comes from `tauri.conf.json`. |
 | `src-tauri/capabilities/main.json` | What the window may ask the app to do. |
 | `assets/` | Brand assets: README banners, GitHub social preview, square icons, favicons, and `app-icon-1024.png`. |
 | `src-tauri/icons/` | Desktop app icons. Made from `assets/app-icon-1024.png` with `npx tauri icon`, keeping only the listed sizes. |
