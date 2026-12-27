@@ -573,6 +573,7 @@ pub async fn reset_replay_folder<R: Runtime>(window: WebviewWindow<R>) -> Result
         let confirmed = window
             .dialog()
             .message("Stop using the custom folder and let Skybox find your replay library? No files will be moved.")
+            .title("Use automatic location?")
             .parent(&window)
             .buttons(MessageDialogButtons::OkCancelCustom(
                 "Use automatic location".into(),
@@ -743,10 +744,15 @@ fn remembered(settings: &Path) -> Result<Option<PathBuf>, ListError> {
 }
 
 fn remember(settings: &Path, replay_folder: Option<&Path>) -> Result<(), String> {
+    let failure = if replay_folder.is_some() {
+        "The folder could not be remembered"
+    } else {
+        "The automatic location could not be restored"
+    };
     let mut values = match read_settings(settings) {
         // As before, an explicit choice can repair a broken settings file.
         Err(error) if replay_folder.is_some() && !error.is_io() => serde_json::Map::new(),
-        result => result.map_err(|error| format!("The folder could not be remembered: {error}"))?,
+        result => result.map_err(|error| format!("{failure}: {error}"))?,
     };
     if let Some(folder) = replay_folder {
         let path = serde_json::to_value(folder)
@@ -755,7 +761,7 @@ fn remember(settings: &Path, replay_folder: Option<&Path>) -> Result<(), String>
     } else {
         values.remove("replay_folder");
     }
-    let json = serde_json::to_vec(&values).map_err(|error| error.to_string())?;
+    let json = serde_json::to_vec(&values).map_err(|error| format!("{failure}: {error}"))?;
     fs::create_dir_all(settings.parent().unwrap_or(settings))
         .and_then(|()| write_beside(settings, &json))
         .and_then(|new| {
@@ -764,7 +770,7 @@ fn remember(settings: &Path, replay_folder: Option<&Path>) -> Result<(), String>
                 let _ = fs::remove_file(&new);
             })
         })
-        .map_err(|error| format!("The folder could not be remembered: {error}"))
+        .map_err(|error| format!("{failure}: {error}"))
 }
 
 /// Writes a new file next to `file` and returns its path. Nothing else writes to it,
@@ -1376,6 +1382,27 @@ mod tests {
             Ok(json(1, ""))
         });
         assert!(after_restart.unwrap().replays.is_empty());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn reset_removes_an_invalid_override_but_never_replaces_damaged_json() {
+        let folder = test_folder("reset damaged settings");
+        let settings = folder.join("settings.json");
+        fs::write(&settings, r#"{"replay_folder":"relative","theme":"dark"}"#).unwrap();
+        assert!(remembered(&settings).is_err());
+        remember(&settings, None).unwrap();
+        assert_eq!(remembered(&settings).unwrap(), None);
+        assert_eq!(read_settings(&settings).unwrap()["theme"], "dark");
+
+        let broken = r#"{"theme":"dark""#;
+        fs::write(&settings, broken).unwrap();
+        let error = remember(&settings, None).unwrap_err();
+        assert!(
+            error.starts_with("The automatic location could not be restored:"),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(&settings).unwrap(), broken);
         fs::remove_dir_all(folder).unwrap();
     }
 

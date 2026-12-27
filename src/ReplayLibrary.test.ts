@@ -659,6 +659,7 @@ test("canceling the native picker keeps the search, filters and selection", asyn
 test("automatic location can be canceled, retried and applied during a stale refresh", async () => {
   const { wrapper, calls, list, refresh, choose, titles } = start();
   await list([readable(1)], "/archive");
+  await wrapper.get('[aria-label="Viewing as"]').setValue("saver");
   await wrapper.get(".replay").trigger("click");
   await refresh.trigger("click");
   const stale = calls.at(-1)!;
@@ -683,12 +684,41 @@ test("automatic location can be canceled, retried and applied during a stale ref
   await list([readable(2)], "/automatic");
   await stale.answer({ directory: "/archive", replays: [readable(1)] });
   expect(titles()).toEqual(["Beckwith Park"]);
+  expect(wrapper.get<HTMLSelectElement>('[aria-label="Viewing as"]').element.value).toBe("saver");
   expect(wrapper.find("aside").exists()).toBe(false);
   expect(wrapper.find("dialog[open]").exists()).toBe(false);
   expect(wrapper.emitted("open")).toBeUndefined();
   await wrapper.get(".settings").trigger("click");
   await calls.at(-1)!.answer(null);
   expect(wrapper.get(".location bdi").text()).toBe("/automatic");
+});
+
+test("an invalid saved path can be reset without first choosing another folder", async () => {
+  const { wrapper, calls, list } = start();
+  const message = "The remembered folder could not be read: it has no full path";
+  await calls[0]!.fail({ kind: "folder", message });
+  await wrapper.get(".message button").trigger("click");
+  await calls.at(-1)!.fail(message);
+  expect(wrapper.get("dialog [role=alert]").text()).toBe(message);
+  await wrapper.get(".automatic").trigger("click");
+  expect(calls.at(-1)!.command).toBe("reset_replay_folder");
+  await calls.at(-1)!.answer(true);
+  await list([readable(1)]);
+  expect(wrapper.find(".replay").exists()).toBe(true);
+});
+
+test("a folder change does not steal focus when Settings has already closed", async () => {
+  const { wrapper, calls, list, choose } = start();
+  await list([readable(1)]);
+  await wrapper.get(".settings").trigger("click");
+  await calls.at(-1)!.answer(null);
+  await choose.trigger("click");
+  wrapper.vm.closeDialogs();
+  const input = wrapper.get("input").element;
+  input.focus();
+  await calls.at(-1)!.answer(true);
+  await list([readable(2)]);
+  expect(document.activeElement).toBe(input);
 });
 
 test("a stalled scan does not prevent resetting a custom folder to ambiguous discovery", async () => {

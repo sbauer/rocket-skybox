@@ -294,9 +294,11 @@ async function changeFolder(change: () => Promise<boolean>) {
       selected.value = focused.value = null;
       clear();
       void load();
-      settings.value?.close();
-      await nextTick();
-      settingsButton.value?.focus();
+      if (settings.value?.open) {
+        settings.value.close();
+        await nextTick();
+        settingsButton.value?.focus();
+      }
     }
   } catch (error) {
     chooseError.value = String(error);
@@ -524,7 +526,7 @@ function followClick(event: MouseEvent) {
     <p v-if="chooseError" class="error" role="alert">{{ chooseError }}</p>
     <div class="buttons">
       <button tabindex="0" @click="settings?.close()">Cancel</button>
-      <button v-if="customFolder" class="automatic" tabindex="0" :aria-disabled="choosing"
+      <button v-if="customFolder || locationError" class="automatic" tabindex="0" :aria-disabled="choosing"
         @click="changeFolder(resetReplayFolder)">Use automatic location</button>
       <button class="primary choose" tabindex="0" :aria-disabled="choosing"
         @click="changeFolder(chooseReplayFolder)">Choose folder...</button>
