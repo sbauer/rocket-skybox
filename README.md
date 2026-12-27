@@ -25,11 +25,11 @@ Sign in to GitHub, open a successful [CI run](https://github.com/sbauer/rocket-s
 
 | System | Artifact | How to install |
 | --- | --- | --- |
-| Windows (x64) | `rocket-skybox-windows-x64-installer` | Run the `-setup.exe` file. It includes the offline WebView2 installer for computers without the runtime. |
+| Windows (x64) | `rocket-skybox-windows-x64-installer` | Run the `-setup.exe` file. The download is about 300 MB because it includes the offline WebView2 installer. |
 | macOS (Apple silicon) | `rocket-skybox-macos-arm64-installer` | Open the `.dmg`, drag Rocket Skybox to Applications and eject the disk image. |
 | Linux (x64) | `rocket-skybox-linux-x64` | In the unzipped folder, run `chmod +x *.AppImage`. Move the `.AppImage` to a folder of your choice and open it. |
 
-These are test builds, not published releases. Windows SmartScreen may warn about the unsigned installer. The macOS app has an ad-hoc signature, not a Developer ID signature or notarization, so Gatekeeper may block it. Check the repository and commit on the run page. Pull request builds can contain unreviewed changes. If you aren't sure about a build, build it yourself from a commit you trust.
+These are test builds, not published releases. Check the repository and commit on the run page. Pull request builds can contain unreviewed changes. If you aren't sure about a build, build it yourself from a commit you trust.
 
 Each of these artifacts includes `SHA256SUMS`. To check for a damaged file, open a terminal in the unzipped folder before installing:
 
@@ -39,7 +39,16 @@ Each of these artifacts includes `SHA256SUMS`. To check for a damaged file, open
 
 The checksum comes from the same download. It doesn't tell you who built the app.
 
-To try the app without an installer, `rocket-skybox-windows-x64` contains two programs to keep in the same folder, and `rocket-skybox-macos-arm64` contains a `.tar.gz` file to unpack.
+If you already have WebView2 on Windows, you can download `rocket-skybox-windows-x64` (about 9 MB) instead. Keep both programs in the same folder. On macOS, `rocket-skybox-macos-arm64` contains the app in a `.tar.gz` file.
+
+### First start
+
+Only proceed past an unidentified publisher warning if you trust the build. If the system says the file is damaged or harmful, don't run it.
+
+- **Windows** - The installer is unsigned. If SmartScreen says the app is unrecognized, select **More info** and then **Run anyway** if offered.
+- **macOS** - The app has an ad-hoc signature, not a Developer ID signature or notarization. If Gatekeeper can't verify the developer, try opening Rocket Skybox from Applications once. Then go to **System Settings > Privacy & Security** and follow [Apple's instructions for Open Anyway](https://support.apple.com/en-us/102445#openanyway) if available.
+
+Use **Open replay...** to play a `.replay` file. This checks that the bundled `rocket` program can run too, not just that the window opens.
 
 ## Build it yourself
 
