@@ -104,7 +104,7 @@ Replays come from other people, so treat everything in them as untrusted, includ
 
 ## Working rules
 
-- **Claim an issue as you begin it.** First check its comments, the open pull requests and recent branches, so that your work doesn't overlap with someone else's. Then comment on the issue that you are working on it, and name your branch. If it is already claimed, don't start another version.
+- **Claim an issue as you begin it.** First check its comments, the open pull requests and recent branches, so that your work doesn't overlap with someone else's. Then assign the issue to the GitHub account you work as (`gh issue edit <number> --add-assignee @me`), and comment on it that you are working on it, with the name of your branch. If it is already claimed, don't start another version.
 - Work on a topic branch and open a pull request against `main` with `Fixes #<issue>`.
 - Add a screenshot when a change affects the window.
 - No AI attribution lines in commits or pull requests.
