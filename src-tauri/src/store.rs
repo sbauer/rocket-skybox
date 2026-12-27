@@ -19,7 +19,7 @@ use std::{
 
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, config::DbConfig,
-    params,
+    ffi::SQLITE_READONLY_DBMOVED, params,
 };
 
 /// Each one brings a database from the version of its index to the next one. Don't
@@ -29,7 +29,7 @@ const MIGRATIONS: &[&str] = &["
     -- One recording can have several, such as its ID and the fingerprint from before
     -- the ID could be read.
     CREATE TABLE identities (
-        kind TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind <> ''),
         value TEXT NOT NULL CHECK (value <> ''),
         recording INTEGER NOT NULL REFERENCES recordings ON DELETE RESTRICT,
         PRIMARY KEY (kind, value)
@@ -81,7 +81,10 @@ impl fmt::Display for Error {
                 f,
                 "Stars and notes can't be saved safely on the drive of the app's data"
             ),
-            Self::ReadOnly => write!(f, "The file with the stars and notes is write-protected"),
+            Self::ReadOnly => write!(
+                f,
+                "The file with the stars and notes, or its folder, is write-protected"
+            ),
             Self::Folder(error) => write!(
                 f,
                 "The folder for the stars and notes can't be used: {error}"
@@ -93,11 +96,19 @@ impl fmt::Display for Error {
     }
 }
 
+impl std::error::Error for Error {}
+
 impl From<rusqlite::Error> for Error {
     fn from(error: rusqlite::Error) -> Self {
         match error.sqlite_error_code() {
             Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => {
                 Self::Damaged(error.to_string())
+            }
+            // The same code can also mean that the file was moved or deleted while open.
+            Some(ErrorCode::ReadOnly)
+                if error.sqlite_extended_error_code() != Some(SQLITE_READONLY_DBMOVED) =>
+            {
+                Self::ReadOnly
             }
             _ => Self::Database(error),
         }
@@ -107,7 +118,7 @@ impl From<rusqlite::Error> for Error {
 pub struct Store(Mutex<Connection>);
 
 /// The key of a recording in the database. It never changes and is never used again.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Recording(i64);
 
 /// All that the user added to a recording. Without anything, it is the default.
@@ -159,9 +170,6 @@ impl Store {
         if check != "ok" {
             return Err(Error::Damaged(check));
         }
-        if use_wal(&db)? != "wal" {
-            return Err(Error::Unsupported);
-        }
         // These are only for this connection. Without `fullfsync`, which other systems
         // ignore, macOS can leave a saved change in the memory of the drive.
         db.execute_batch(
@@ -170,6 +178,9 @@ impl Store {
              PRAGMA checkpoint_fullfsync = ON;
              PRAGMA foreign_keys = ON;",
         )?;
+        if use_wal(&db)? != "wal" {
+            return Err(Error::Unsupported);
+        }
         loop {
             let upgrade = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another running copy of the app can have upgraded it by now.
@@ -596,6 +607,14 @@ mod tests {
         unchanged();
         limit(1_000_000);
 
+        // The file or its folder became write-protected.
+        let protect = |on| store.db().pragma_update(None, "query_only", on).unwrap();
+        protect(true);
+        let error = store.edit(a, Edit::Note("after")).unwrap_err();
+        assert!(matches!(error, Error::ReadOnly), "{error}");
+        unchanged();
+        protect(false);
+
         // Only the commit itself fails.
         let result = store.write(|db| {
             db.execute_batch("PRAGMA defer_foreign_keys = ON")?;
@@ -608,6 +627,7 @@ mod tests {
         assert!(store.edit(Recording(999), Edit::Favorite(true)).is_err());
         assert!(store.edit(a, Edit::AddTag("")).is_err());
         assert!(store.recording("test", "").is_err());
+        assert!(store.recording("", "a").is_err());
         unchanged();
         assert_eq!(store.edit(a, Edit::Note("after")).unwrap(), 2);
         assert_eq!(store.annotations(a).unwrap().note, "after");
