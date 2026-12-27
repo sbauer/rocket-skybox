@@ -22,12 +22,14 @@ export interface Row {
   readable: boolean;
   /**
    * What the search looks at, in the form that `plain` makes: one text with the short form
-   * of the day and one with the long form. The clock time and the day as `2026-12-20` are
-   * apart. So a number in one of them isn't taken for another.
+   * of the day and one with the long form. Keep other numbers apart from the day.
    */
   texts: string[];
   clock: string;
   isoDay: string;
+  teamSize: string;
+  duration: string;
+  playerNames: string[];
 }
 
 /** Far more than fits in a row. Replays can contain texts of any length. */
@@ -52,7 +54,10 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
     const details = ["Can't be read"];
     const texts = [plain(title)];
     const others = { name: null, score: null, readable: false, clock: "", isoDay: "" };
-    return { key, path, file, title, details, match: [], players: [], texts, ...others };
+    return {
+      key, path, file, title, details, match: [], players: [], texts, ...others,
+      teamSize: "", duration: "", playerNames: [],
+    };
   }
   const map = known(replay.map);
   const title = map === null ? "Unknown map" : mapName(map);
@@ -65,15 +70,18 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
   // Formatted at once, some web views put an "at" between them.
   const shownDate = clock === "" ? day : `${day}, ${clock}`;
   const details = mode === null ? [shownDate] : [shownDate, mode];
-  const match: string[] = [];
   const { team_size: size, length_seconds: seconds, winner, saved_by_team: saver } = replay;
-  if (size !== null && size > 0) match.push(`${size}v${size}`);
-  if (seconds !== null) match.push(`~${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`);
-  if (winner !== null && saver !== null) match.push(winner === saver ? "Saver: win" : "Saver: loss");
-  if (replay.forfeit) match.push("Forfeit");
+  const teamSize = size !== null && size > 0 ? `${size}v${size}` : "";
+  const duration = seconds === null ? "" : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  const result = winner === null || saver === null ? "" : winner === saver ? "Saver: win" : "Saver: loss";
+  const finish = replay.forfeit ? "Forfeit" : "";
+  const match = [teamSize, duration && `~${duration}`, result, finish].filter(Boolean);
+  const playerNames: string[] = [];
   const players = replay.players.flatMap((player) => {
     const name = known(player.name);
-    return name ? [player.is_bot ? `${name} (bot)` : name] : [];
+    if (!name) return [];
+    playerNames.push(plain(name));
+    return [player.is_bot ? `${name} (bot)` : name];
   });
   const { blue_score: blue, orange_score: orange } = replay;
   const score =
@@ -82,8 +90,10 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
       : { blue: String(blue ?? "?"), orange: String(orange ?? "?") };
   // With the long form, "December" finds a replay too.
   const days = time === null ? [day] : [day, formatLongDay(time, locale)];
-  const others = [title, name, mode, ...match, ...players].map((text) => plain(text ?? ""));
+  const bot = replay.players.some((p) => p.is_bot) ? "bot" : "";
+  const others = [title, name, mode, result, finish, bot].map((text) => plain(text ?? ""));
   const searched = {
+    teamSize, duration, playerNames,
     texts: days.map((day) => [...others, plain(day)].join("\n")),
     clock: plain(clock),
     isoDay: time?.toISOString().slice(0, 10) ?? "",
@@ -172,7 +182,8 @@ function asciiDigit(digit: string): string {
  */
 export function search(rows: Row[], query: string, locale?: string): Row[] {
   const tests: Test[] = [];
-  let rest = plain(query);
+  const normalized = plain(query).trim();
+  let rest = normalized;
   // Every day and time has a digit, so other searches don't need the lists of them.
   const hasDigit = /\d/.test(rest);
   const years = new Set(rows.map((row) => row.isoDay.slice(0, 4)).filter(Boolean));
@@ -192,7 +203,12 @@ export function search(rows: Row[], query: string, locale?: string): Row[] {
     tests.push((text, row) => row.clock === clock || (inText && contains(text, clock)));
     rest = rest.replace(whole(clock), "$1 ");
   }
-  tests.push(...rest.split(/[\s,]+/).filter(Boolean).map(wordTest));
+  const words = rest.split(/[\s,]+/).filter(Boolean);
+  for (const [index, word] of words.entries()) {
+    const general = wordTest(word);
+    const match = matchTest(word, words[index - 1], words[index + 1], word === normalized);
+    tests.push((text, row) => general(text, row) || match(row));
+  }
   return rows.filter((row) => row.texts.some((text) => tests.every((test) => test(text, row))));
 }
 
@@ -229,6 +245,24 @@ function contains(text: string, phrase: string): boolean {
 /** Finds this phrase, but not as a part of longer numbers, as 8:58 in 18:58. */
 function whole(phrase: string): RegExp {
   return new RegExp(`(^|\\D)${literal(phrase)}(?!\\d)`, "u");
+}
+
+/** A bare number isn't a size, a duration or part of a name unless the query names that player. */
+function matchTest(word: string, before = "", after = "", alone: boolean): (row: Row) => boolean {
+  if (/^\d+$/.test(word)) {
+    if (alone) return (row) => row.playerNames.includes(word);
+    const phrases: RegExp[] = [];
+    if (/\p{L}/u.test(before)) phrases.push(whole(`${before} ${word}`));
+    if (/\p{L}/u.test(after)) phrases.push(whole(`${word} ${after}`));
+    return (row) => phrases.some((phrase) => row.playerNames.some((name) => phrase.test(name)));
+  }
+  const size = /^\d+v\d*$/.test(word);
+  const duration = /^~?\d+:\d*$/.test(word) ? word.replace(/^~/, "") : "";
+  const letters = /\p{L}/u.test(word);
+  return (row) =>
+    (size && row.teamSize.startsWith(word)) ||
+    (duration !== "" && row.duration.startsWith(duration)) ||
+    (letters && row.playerNames.some((name) => name.includes(word)));
 }
 
 /** Looks at one of the texts of a row, and at its clock time and ISO day. */
