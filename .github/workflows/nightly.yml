@@ -32,13 +32,22 @@ jobs:
       - id: check
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           FORCE: ${{ inputs.force }}
         run: |
           if ! tagged=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" --jq .object.sha 2>/dev/null); then
             tagged=
           fi
-          echo "nightly: ${tagged:-none}, main: $GITHUB_SHA"
-          if [[ "$tagged" == "$GITHUB_SHA" && "$FORCE" != true ]]; then
+          # A failed publish removes SHA256SUMS, so a missing file means the
+          # nightly needs another build even if the tag is up to date.
+          complete=$(gh release view nightly --json isDraft,assets --jq '
+            (.isDraft | not) and ([.assets[].name] | contains([
+              "rocket-skybox-nightly-windows-x64-setup.exe",
+              "rocket-skybox-nightly-macos-arm64.dmg",
+              "rocket-skybox-nightly-linux-x64.AppImage",
+              "SHA256SUMS"]))' 2>/dev/null || echo false)
+          echo "nightly: ${tagged:-none}, complete: $complete, main: $GITHUB_SHA"
+          if [[ "$tagged" == "$GITHUB_SHA" && "$complete" == true && "$FORCE" != true ]]; then
             echo "The nightly already has this commit."
             echo "build=false" >> "$GITHUB_OUTPUT"
           else
@@ -105,10 +114,15 @@ jobs:
           Built by [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
           EOF
           if gh release view nightly > /dev/null 2>&1; then
-            # Move the tag last, so that if anything before it fails the tag
-            # stays behind main and the next night tries again.
-            gh release upload nightly release/* --clobber
-            gh release edit nightly --prerelease --title 'Nightly' --notes-file notes.md
+            # If anything below fails, remove SHA256SUMS so that the next night
+            # sees an incomplete nightly and builds it again. SHA256SUMS goes up
+            # last, and the tag moves last.
+            trap 'gh release delete-asset nightly SHA256SUMS --yes || true' ERR
+            gh release upload nightly release/rocket-skybox-nightly-* --clobber
+            gh release upload nightly release/SHA256SUMS --clobber
+            # An interrupted first run can leave a draft without a tag.
+            gh release edit nightly --draft=false --prerelease --target "$GITHUB_SHA" \
+              --title 'Nightly' --notes-file notes.md
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true > /dev/null
           else
             gh release create nightly release/* --prerelease --latest=false --target "$GITHUB_SHA" \
