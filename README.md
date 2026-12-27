@@ -27,7 +27,7 @@ Sign in to GitHub, open a successful [CI run](https://github.com/sbauer/rocket-s
 | --- | --- | --- |
 | Windows (x64) | `rocket-skybox-windows-x64-installer` | Run the `-setup.exe` file. If WebView2 is missing, setup needs an internet connection to download and install it. |
 | macOS (Apple silicon) | `rocket-skybox-macos-arm64-installer` | Open the `.dmg`, drag Rocket Skybox to Applications and eject the disk image. |
-| Linux (x64) | `rocket-skybox-linux-x64` | In the unzipped folder, run `chmod +x *.AppImage`. Move the `.AppImage` to a folder of your choice and open it. |
+| Linux (x64, experimental) | `rocket-skybox-linux-x64` | In the unzipped folder, run `chmod +x *.AppImage`. Move the `.AppImage` to a folder of your choice and open it. |
 
 These are test builds, not published releases. Check the repository and commit on the run page. Pull request builds can contain unreviewed changes. If you aren't sure about a build, build it yourself from a commit you trust.
 
@@ -47,6 +47,7 @@ Only proceed past an unidentified publisher warning if you trust the build. If t
 
 - **Windows** - The installer is unsigned. If SmartScreen says the app is unrecognized, select **More info** and then **Run anyway** if offered.
 - **macOS** - The app has an ad-hoc signature, not a Developer ID signature or notarization. If Gatekeeper can't verify the developer, try opening Rocket Skybox from Applications once. Then go to **System Settings > Privacy & Security** and follow [Apple's instructions for Open Anyway](https://support.apple.com/en-us/102445#openanyway) if available.
+- **Linux** - This build is experimental: the app and its 3D view haven't been tried on Linux yet. If something doesn't work, or if it all does, please say so in [the Linux issue](https://github.com/sbauer/rocket-skybox/issues/20), with your distribution and graphics card.
 
 Use **Open replay...** to play a `.replay` file. This checks that the bundled `rocket` program can run too, not just that the window opens.
 
