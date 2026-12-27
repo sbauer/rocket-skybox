@@ -99,11 +99,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          main=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
-          if [[ "$main" != "$GITHUB_SHA" ]]; then
-            echo "main has moved on to $main since this run started, so a newer nightly will replace this one."
-            exit 1
-          fi
           short=${GITHUB_SHA:0:7}
           rocket=$(gh api "repos/$GITHUB_REPOSITORY/contents/rocket-cli.commit?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw' | tr -d '\r\n')
           if [[ ! "$rocket" =~ ^[0-9a-f]{40}$ ]]; then
