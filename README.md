@@ -8,7 +8,9 @@ A desktop app to watch Rocket League replays in 2D and 3D.
 
 The app opens on **Sessions** with no replay selected. A break of an hour or more between games starts a new session. Switch to **Table** for a compact list. Search and filters work across both views without splitting sessions.
 
-If Skybox can't find the game's replay folder, or you keep replays elsewhere, use **Settings → Replay library → Choose folder...**. The app remembers the folder. Select **Refresh** after saving a new replay.
+**Settings → Replay library** shows the full folder path and whether Skybox found it automatically or you chose it. Use **Choose folder...** to remember a custom folder, or **Use automatic location** to go back to discovery, which respects `ROCKET_REPLAY_DIR`. Neither action moves files or changes where the game saves replays.
+
+If a custom folder is unavailable, reconnect the drive and select **Retry**, or open Settings to change the location. Skybox won't switch folders on its own. Select **Refresh** after saving a new replay.
 
 Search by map, date, mode, replay name or player. When recorded, the list also shows team size, estimated length, forfeits and the result for the player who saved the replay, not necessarily you. Try `2v2 win` or `forfeit` to narrow the list.
 

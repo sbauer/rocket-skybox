@@ -120,6 +120,11 @@ export function listReplays(): Promise<Library> {
   return invoke<Library>("list_replays");
 }
 
+/** The saved custom path, even when offline, or null for automatic discovery. */
+export function replayFolder(): Promise<string | null> {
+  return invoke<string | null>("replay_folder");
+}
+
 /**
  * Asks for the replay folder. The app remembers it, also after it ends. Returns
  * false if none was picked. Otherwise, call `listReplays` for the new list.
@@ -127,6 +132,11 @@ export function listReplays(): Promise<Library> {
  */
 export function chooseReplayFolder(): Promise<boolean> {
   return invoke<boolean>("choose_replay_folder");
+}
+
+/** After native confirmation, clear only the override. List again on success. */
+export function resetReplayFolder(): Promise<boolean> {
+  return invoke<boolean>("reset_replay_folder");
 }
 
 /**

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from "vue";
 import Icon from "./Icon.vue";
-import { chooseReplayFolder, listReplays, type Library } from "./library";
+import { chooseReplayFolder, listReplays, replayFolder, resetReplayFolder, type Library } from "./library";
 import { explain, type Problem } from "./problems";
 import { search, sessions, toRows, type Row } from "./replays";
 
@@ -15,6 +15,8 @@ const emit = defineEmits<{ open: [replay: Row] }>();
 
 const library = shallowRef<Library | null>(null);
 const problem = shallowRef<Problem | null>(null);
+const customFolder = ref<string | null>();
+const locationError = ref("");
 const chooseError = ref("");
 const loading = ref(false);
 const choosing = ref(false);
@@ -197,12 +199,26 @@ function refresh() {
   void load();
 }
 
-async function chooseFolder() {
+let locationRequest = 0;
+async function openSettings() {
+  const request = ++locationRequest;
+  customFolder.value = undefined;
+  locationError.value = "";
+  settings.value?.showModal();
+  try {
+    const path = await replayFolder();
+    if (request === locationRequest) customFolder.value = path;
+  } catch (error) {
+    if (request === locationRequest) locationError.value = String(error);
+  }
+}
+
+async function changeFolder(change: () => Promise<boolean>) {
   if (choosing.value) return;
   choosing.value = true;
   chooseError.value = "";
   try {
-    if (await chooseReplayFolder()) {
+    if (await change()) {
       library.value = null;
       problem.value = null;
       selected.value = focused.value = null;
@@ -259,7 +275,7 @@ function followClick(event: MouseEvent) {
       <kbd>/</kbd>
     </label>
     <slot name="actions" />
-    <button ref="settingsButton" tabindex="0" class="settings" @click="settings?.showModal()">
+    <button ref="settingsButton" tabindex="0" class="settings" @click="openSettings">
       <Icon name="settings" /> Settings
     </button>
   </header>
@@ -345,13 +361,13 @@ function followClick(event: MouseEvent) {
       <div v-else-if="problem" class="message" role="alert">
         <h2>{{ problem.title }}</h2>
         <p>{{ problem.message }}</p>
-        <button v-if="problem.folder" class="primary" tabindex="0" @click="settings?.showModal()">Open Settings</button>
+        <button v-if="problem.folder" class="primary" tabindex="0" @click="openSettings">Open Settings</button>
         <button tabindex="0" :aria-disabled="loading" @click="refresh">Retry</button>
       </div>
       <div v-else-if="library && !rows.length" class="message">
         <h2>No replays here</h2>
         <p>This folder has no replay files. Choose another one, or refresh after saving a replay.</p>
-        <button tabindex="0" @click="settings?.showModal()">Open Settings</button>
+        <button tabindex="0" @click="openSettings">Open Settings</button>
       </div>
       <div v-else-if="library" class="message">
         <h2>Nothing found</h2>
@@ -393,15 +409,27 @@ function followClick(event: MouseEvent) {
     </aside>
     <slot />
   </div>
-  <dialog ref="settings" aria-labelledby="settings-title" @close="chooseError = ''">
+  <dialog ref="settings" class="library-settings" aria-labelledby="settings-title" @close="chooseError = ''">
     <h2 id="settings-title">Settings</h2>
     <h3>Replay library</h3>
-    <p><bdi>{{ library?.directory ?? problem?.title ?? "Loading replays..." }}</bdi></p>
-    <p>Choose the folder Skybox reads. This does not change where Rocket League saves replays.</p>
+    <p v-if="locationError" class="error" role="alert">{{ locationError }}</p>
+    <div v-else class="location" aria-live="polite">
+      <template v-if="customFolder !== undefined">
+        <strong>{{ customFolder === null ? "Automatic location" : "Custom folder" }}</strong>
+        <bdi v-if="customFolder || library">{{ customFolder ?? library?.directory }}</bdi>
+        <span v-if="problem">{{ problem.title }}</span>
+        <span v-else-if="!library">Loading replays...</span>
+      </template>
+      <span v-else>Checking location...</span>
+    </div>
+    <p>This only changes where Skybox looks for replays. It does not move files or change where Rocket League saves them.</p>
     <p v-if="chooseError" class="error" role="alert">{{ chooseError }}</p>
     <div class="buttons">
       <button tabindex="0" @click="settings?.close()">Cancel</button>
-      <button class="primary choose" tabindex="0" :aria-disabled="choosing" @click="chooseFolder">Choose folder...</button>
+      <button v-if="customFolder" class="automatic" tabindex="0" :aria-disabled="choosing"
+        @click="changeFolder(resetReplayFolder)">Use automatic location</button>
+      <button class="primary choose" tabindex="0" :aria-disabled="choosing"
+        @click="changeFolder(chooseReplayFolder)">Choose folder...</button>
     </div>
   </dialog>
   <dialog ref="filters" aria-labelledby="filters-title">

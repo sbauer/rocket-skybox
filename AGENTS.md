@@ -77,7 +77,7 @@ A file dropped on the window goes to the Rust code, which remembers its path and
 
 ## The replay library
 
-`list_replays` runs `rocket replays list --format json` and keeps the paths it returns as the current list. `src/library.ts` documents this command and the two others for the window. [`docs/json.md`](https://github.com/sbauer/rocket-cli/blob/main/docs/json.md#library-json) in rocket-cli describes the JSON. The app refuses a `schema_version` it doesn't know. When a new `rocket` has another one, change `library.rs` and `library.ts` together.
+`list_replays` runs `rocket replays list --format json` and keeps the paths it returns as the current list. `src/library.ts` documents the library commands for the window. [`docs/json.md`](https://github.com/sbauer/rocket-cli/blob/main/docs/json.md#library-json) in rocket-cli describes the JSON. The app refuses a `schema_version` it doesn't know. When a new `rocket` has another one, change `library.rs` and `library.ts` together.
 
 The chosen folder is in `settings.json` in the app's configuration folder, and replaces the one that `rocket` would find. The window's size and position are next to it in `.window-state.json`, which `tauri-plugin-window-state` writes. Whether the list is hidden is in the window's `localStorage`.
 

@@ -324,7 +324,11 @@ test("an empty folder and a missing one look different", async () => {
   expect(wrapper.get(".message button").text()).toBe("Open Settings");
   await wrapper.get(".message button").trigger("click");
   expect(wrapper.get<HTMLDialogElement>("dialog").element.open).toBe(true);
-  expect(calls.map((call) => call.command)).toEqual(["list_replays", "list_replays"]);
+  expect(calls.map((call) => call.command)).toEqual(["list_replays", "list_replays", "replay_folder"]);
+  await calls.at(-1)!.answer("C:\\Games\\Demos");
+  expect(wrapper.get(".location").text()).toContain("Custom folder");
+  expect(wrapper.get(".location bdi").text()).toBe("C:\\Games\\Demos");
+  expect(wrapper.get("dialog").text()).toContain("Use automatic location");
   await wrapper.get(".buttons button").trigger("click");
   expect(wrapper.get<HTMLDialogElement>("dialog").element.open).toBe(false);
 
@@ -381,17 +385,91 @@ test("canceling the native picker keeps the search, filters and selection", asyn
   await wrapper.get("dialog:last-child .primary").trigger("click");
   await wrapper.get(".replay").trigger("click");
   await wrapper.get(".settings").trigger("click");
+  await calls.at(-1)!.answer(null);
+  expect(wrapper.get(".location").text()).toContain("Automatic location");
+  expect(wrapper.get(".location bdi").text()).toBe("/home/Demos");
+  expect(wrapper.get("dialog").text()).not.toContain("Use automatic location");
   await choose.trigger("click");
   await calls.at(-1)!.answer(false);
   await wrapper.get(".buttons button").trigger("click");
-  expect(calls).toHaveLength(2);
+  expect(calls).toHaveLength(3);
   expect(titles()).toHaveLength(1);
   expect(wrapper.get("input").element.value).toBe("sovereign");
   expect(wrapper.get(".chips").text()).toContain("Online");
   expect(wrapper.get("aside").text()).toContain("1.replay");
 });
 
-test("a new folder starts without the old list and search", async () => {
+test("automatic location can be canceled, retried and applied during a stale refresh", async () => {
+  const { wrapper, calls, list, refresh, choose, titles } = start();
+  await list([readable(1)], "/archive");
+  await wrapper.get(".replay").trigger("click");
+  await refresh.trigger("click");
+  const stale = calls.at(-1)!;
+  await wrapper.get(".settings").trigger("click");
+  await calls.at(-1)!.answer("/archive");
+  const reset = wrapper.get(".automatic");
+  await reset.trigger("click");
+  expect(calls.at(-1)!.command).toBe("reset_replay_folder");
+  await calls.at(-1)!.answer(false);
+  expect(wrapper.get("aside").text()).toContain("1.replay");
+  expect(wrapper.get(".location bdi").text()).toBe("/archive");
+
+  await reset.trigger("click");
+  await calls.at(-1)!.fail("Could not save settings");
+  expect(wrapper.get("dialog [role=alert]").text()).toBe("Could not save settings");
+  expect(wrapper.find("dialog[open]").exists()).toBe(true);
+  await reset.trigger("click");
+  await choose.trigger("click");
+  expect(calls.at(-1)!.command).toBe("reset_replay_folder");
+  await calls.at(-1)!.answer(true);
+  expect(calls.at(-1)!.command).toBe("list_replays");
+  await list([readable(2)], "/automatic");
+  await stale.answer({ directory: "/archive", replays: [readable(1)] });
+  expect(titles()).toEqual(["Beckwith Park"]);
+  expect(wrapper.find("aside").exists()).toBe(false);
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
+  expect(wrapper.emitted("open")).toBeUndefined();
+  await wrapper.get(".settings").trigger("click");
+  await calls.at(-1)!.answer(null);
+  expect(wrapper.get(".location bdi").text()).toBe("/automatic");
+});
+
+test("a stalled scan does not prevent resetting a custom folder to ambiguous discovery", async () => {
+  const { wrapper, calls } = start();
+  await wrapper.get(".settings").trigger("click");
+  await calls.at(-1)!.answer("/offline");
+  await wrapper.get(".automatic").trigger("click");
+  await calls.at(-1)!.answer(true);
+  await calls.at(-1)!.fail({
+    kind: "folder",
+    message: 'rocket: multiple replay libraries detected: ["/a" "/b"]; choose one with --dir or ROCKET_REPLAY_DIR',
+  });
+  expect(wrapper.get(".message").text()).toContain("Which folder has your replays?");
+  await wrapper.get(".message button").trigger("click");
+  await calls.at(-1)!.answer(null);
+  expect(wrapper.get(".location").text()).toContain("Automatic location");
+  expect(wrapper.get("dialog").text()).not.toContain("/offline");
+  expect(wrapper.find("dialog .choose").exists()).toBe(true);
+  expect(calls.map((call) => call.command)).not.toContain("choose_replay_folder");
+});
+
+test("choosing a folder clears the previous search and selection even when both lists contain the match", async () => {
+  const { wrapper, calls, list, choose } = start();
+  await list([readable(1)]);
+  await wrapper.get("input").setValue("sovereign");
+  await wrapper.get(".replay").trigger("click");
+  await wrapper.get(".settings").trigger("click");
+  await calls.at(-1)!.answer(null);
+  await choose.trigger("click");
+  await calls.at(-1)!.answer(true);
+  await list([readable(1), readable(2)], "/new");
+  expect(wrapper.get("input").element.value).toBe("");
+  expect(wrapper.findAll(".replay")).toHaveLength(2);
+  expect(wrapper.find("aside").exists()).toBe(false);
+  expect(wrapper.emitted("open")).toBeUndefined();
+});
+
+test("choosing a folder from an error returns focus to Settings", async () => {
   const { wrapper, calls, choose } = start();
   await calls[0]!.fail({ kind: "folder", message: "gone" });
   const button = wrapper.get<HTMLElement>(".message button");
