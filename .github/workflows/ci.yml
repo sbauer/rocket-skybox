@@ -6,6 +6,8 @@ on:
     tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-test.[0-9]+']
   pull_request:
   workflow_dispatch:
+  # nightly.yml builds the nightly with these jobs.
+  workflow_call:
 
 permissions:
   contents: read
