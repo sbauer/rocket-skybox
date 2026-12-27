@@ -198,7 +198,9 @@ impl From<RawPlayer> for Player {
 }
 
 /// Derives an opaque local key for a non-bot player without exposing raw account IDs.
-/// Prefers nonempty Epic account ID, then `(platform, nonzero online_id)`, then exact name.
+/// Uses nonempty Epic account ID, else `(platform, nonzero online_id)`.
+/// Players without a verified account or online ID get `None` so bare names are never
+/// treated as globally unique identities across matches.
 fn player_key(player: &RawPlayer) -> Option<String> {
     if player.is_bot == Some(true) {
         return None;
@@ -216,7 +218,7 @@ fn player_key(player: &RawPlayer) -> Option<String> {
             &[b"online", platform.as_bytes(), online_id.as_bytes()],
         ));
     }
-    non_empty(player.name.as_deref()).map(|name| opaque_key("n:", &[b"name", name.as_bytes()]))
+    None
 }
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
@@ -623,9 +625,9 @@ mod tests {
     }
 
     #[test]
-    fn player_identity_prefers_epic_then_platform_online_id_then_name() {
-        let mut replay: serde_json::Value = serde_json::from_str(READABLE).unwrap();
-        replay["players"] = serde_json::json!([
+    fn player_identity_requires_account_or_online_id_and_leaves_idless_unknown() {
+        let mut first: serde_json::Value = serde_json::from_str(READABLE).unwrap();
+        first["players"] = serde_json::json!([
             {"name":"Alex","team":0,"score":null,"goals":null,"assists":null,"saves":null,"shots":null,"is_bot":false,"platform":"OnlinePlatform_Steam","online_id":"100","epic_account_id":"epic-1"},
             {"name":"AlexRenamed","team":0,"score":null,"goals":null,"assists":null,"saves":null,"shots":null,"is_bot":false,"platform":"OnlinePlatform_PS4","online_id":"999","epic_account_id":"epic-1"},
             {"name":"Alex","team":1,"score":null,"goals":null,"assists":null,"saves":null,"shots":null,"is_bot":false,"platform":"OnlinePlatform_Steam","online_id":"200","epic_account_id":" "},
@@ -633,7 +635,16 @@ mod tests {
             {"name":"Alex","team":0,"score":null,"goals":null,"assists":null,"saves":null,"shots":null,"is_bot":true,"platform":"OnlinePlatform_Steam","online_id":"300","epic_account_id":"epic-bot"},
             {"name":" ","team":0,"score":null,"goals":null,"assists":null,"saves":null,"shots":null,"is_bot":false,"platform":null,"online_id":null,"epic_account_id":null}
         ]);
-        let parsed = parse(&json(1, &replay.to_string())).unwrap();
+        // A second match with another ID-less player also named "Alex" must not get a shared key.
+        let mut second: serde_json::Value = serde_json::from_str(READABLE).unwrap();
+        second["position"] = 2.into();
+        second["path"] = "/d/b.replay".into();
+        second["file"] = "b.replay".into();
+        second["players"] = serde_json::json!([
+            {"name":"Alex","team":0,"score":null,"goals":null,"assists":null,"saves":null,"shots":null,"is_bot":false,"platform":null,"online_id":null,"epic_account_id":null}
+        ]);
+        let combined = format!("{first}, {second}");
+        let parsed = parse(&json(1, &combined)).unwrap();
         let ids: Vec<_> = parsed.replays[0]
             .players
             .iter()
@@ -645,12 +656,11 @@ mod tests {
         // Distinct Steam account with the same display name stays distinct.
         assert_ne!(ids[0], ids[2]);
         assert!(ids[2].unwrap().starts_with("a:"));
-        // Zero online_id falls back to exact name without merging with account IDs.
-        assert!(ids[3].unwrap().starts_with("n:"));
-        assert_ne!(ids[2], ids[3]);
-        // Bots and unnamed players without IDs get no key.
+        // ID-less players (including zero online_id), bots and unnamed players get no global key.
+        assert_eq!(ids[3], None);
         assert_eq!(ids[4], None);
         assert_eq!(ids[5], None);
+        assert_eq!(parsed.replays[1].players[0].id, None);
     }
 
     #[test]

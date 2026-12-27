@@ -153,6 +153,23 @@ test("sessionSummary counts only decided games for the active perspective", () =
   expect(sessionSummary([row({ winner: null, players: [sky0] })], "a:sky")).toBe("");
 });
 
+test("id-less players sharing a name across matches are never merged and stay unknown", () => {
+  const alexAccount = player({ id: "a:alex", name: "Alex", team: 0 });
+  const idlessBlue = player({ id: null, name: "Alex", team: 0 });
+  const idlessOrange = player({ id: null, name: "Alex", team: 1 });
+  const firstIdless = row({ path: "/d/1.replay", winner: 0, players: [idlessBlue] });
+  const secondIdless = row({ path: "/d/2.replay", winner: 1, players: [idlessOrange] });
+  const identified = row({ path: "/d/3.replay", winner: 0, players: [alexAccount] });
+
+  expect(playersIn([firstIdless, secondIdless])).toEqual([]);
+  expect(playersIn([firstIdless, secondIdless, identified]).map((option) => option.id)).toEqual([
+    "a:alex",
+  ]);
+  expect(perspective(firstIdless, "a:alex")).toEqual({ side: null, outcome: null, label: "" });
+  expect(perspective(secondIdless, "a:alex")).toEqual({ side: null, outcome: null, label: "" });
+  expect(perspective(identified, "a:alex")).toEqual({ side: 0, outcome: "win", label: "Win" });
+});
+
 test("persists opaque viewer keys and ignores invalid stored values", () => {
   expect(loadViewer()).toEqual({ id: "", label: "" });
   saveViewer("a:0123456789abcdef0123456789abcdef", "Sky");

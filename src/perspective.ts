@@ -108,7 +108,7 @@ export function sessionSummary(group: Row[], viewer: string): string {
 }
 
 export function isValidViewer(value: string): boolean {
-  return value === "" || value === SAVER_VIEWER || /^[an]:[0-9a-zA-Z_-]{1,64}$/.test(value);
+  return value === "" || value === SAVER_VIEWER || /^a:[0-9a-zA-Z_-]{1,64}$/.test(value);
 }
 
 /** Loads the remembered opaque viewer key and display label from window storage. */

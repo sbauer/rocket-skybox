@@ -304,6 +304,36 @@ test("remembers the chosen viewer across restarts and keeps it visible if absent
   expect(second.wrapper.get(".replay .result").text()).toBe("Unknown");
 });
 
+test("same-name players without account IDs across matches stay unknown and are not merged", async () => {
+  const { wrapper, list } = start();
+  await list([
+    readable(1, {
+      date: "2026-12-26 21-48-00",
+      winner: 0,
+      players: [{ id: null, name: "Alex", team: 0, is_bot: false }],
+    }),
+    readable(2, {
+      date: "2026-12-26 21-35-00",
+      winner: 1,
+      players: [{ id: null, name: "Alex", team: 1, is_bot: false }],
+    }),
+    readable(3, {
+      date: "2026-12-26 21-20-00",
+      winner: 0,
+      players: [{ id: "a:alex", name: "Alex", team: 0, is_bot: false }],
+    }),
+  ]);
+  const selector = wrapper.get<HTMLSelectElement>('[aria-label="Viewing as"]');
+  expect(selector.findAll("option").map((option) => option.text())).toEqual([
+    "No player", "Replay saver", "Alex",
+  ]);
+  await selector.setValue("a:alex");
+  expect(wrapper.findAll(".replay .result").map((badge) => badge.text())).toEqual([
+    "Unknown", "Unknown", "Win",
+  ]);
+  expect(wrapper.get(".session .record").text()).toBe("1W · 0L");
+});
+
 test("shows Blue, Orange and unassigned players in groups, keeping unnamed slots", async () => {
   const { wrapper, list } = start();
   const players = [
