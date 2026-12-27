@@ -30,8 +30,8 @@ jobs:
             artifact: rocket-skybox-windows-x64
             rocket: installed/rocket.exe
             path: |
-              src-tauri/target/release/rocket-skybox.exe
-              src-tauri/target/release/rocket.exe
+              installed/rocket-skybox.exe
+              installed/rocket.exe
           - name: macOS
             os: macos-latest
             bundles: app,dmg
