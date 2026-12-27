@@ -12,6 +12,53 @@ test("a session can cross midnight but a gap of exactly one hour starts another"
   expect(sessions(rows)).toEqual([rows.slice(0, 2), rows.slice(2)]);
 });
 
+test("Sessions opens without a current match, including after a relaunch", async () => {
+  const app = mount(LibraryPreview);
+  const first = app.get('.sessions .fields[tabindex="0"]');
+  await first.trigger("focus");
+  expect(app.find('.current, :checked, .details, .watching').exists()).toBe(false);
+  await app.get("input[type=search]").setValue("Great comeback");
+  expect(app.findAll(".row")).toHaveLength(1);
+  expect(app.find(".details").exists()).toBe(false);
+  await app.get(".fields").trigger("click");
+  expect(app.get(".details").text()).toContain("DFH Stadium");
+  expect(app.find(".watching").exists()).toBe(false);
+  await app.get(".play").trigger("click");
+  expect(app.find(".watching").exists()).toBe(true);
+  app.unmount();
+  const relaunched = mount(LibraryPreview);
+  expect(relaunched.find(".sessions").exists()).toBe(true);
+  expect(relaunched.find(".current, :checked, .details, .watching").exists()).toBe(false);
+});
+
+test("missing folders lead to Settings; cancel, save and reset never open a replay", async () => {
+  const app = mount(LibraryPreview);
+  await app.get(".preview").trigger("click");
+  await app.findAll(".options button").find(b => b.text() === "No folder")!.trigger("click");
+  expect(app.get(".empty button").text()).toBe("Open Settings");
+  expect(app.find("dialog[open], .row, .details, .watching").exists()).toBe(false);
+  await app.get(".empty button").trigger("click");
+  await flushPromises();
+  expect(app.get("dialog[open] h3").text()).toBe("Replay library");
+  await app.get("dialog select").setValue("custom");
+  await app.get("dialog form button[type=button]").trigger("click");
+  expect(app.get(".empty").text()).toContain("Where are your replays?");
+  await app.get(".empty button").trigger("click");
+  expect(app.get<HTMLSelectElement>("dialog select").element.value).toBe("auto");
+  await app.get("dialog select").setValue("custom");
+  await app.get("dialog form").trigger("submit");
+  expect(app.find(".sessions .row").exists()).toBe(true);
+  expect(app.find(".current, :checked, .details, .watching").exists()).toBe(false);
+  await app.get("header button:last-child").trigger("click");
+  await app.get("dialog select").setValue("empty");
+  await app.get("dialog form").trigger("submit");
+  expect(app.get(".empty h2").text()).toBe("No replays in this folder");
+  await app.get(".empty button").trigger("click");
+  await app.get("dialog select").setValue("auto");
+  await app.get("dialog form").trigger("submit");
+  expect(app.get(".empty h2").text()).toBe("Where are your replays?");
+});
+
 test("a remembered match stays selected across views and a trip to playback", async () => {
   const app = mount(LibraryPreview);
   await app.get("input[type=search]").setValue("alex win");
@@ -23,13 +70,15 @@ test("a remembered match stays selected across views and a trip to playback", as
   expect(app.findAll("nav button")).toHaveLength(2);
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   await flushPromises();
-  expect(app.get(".sessions .current").text()).toContain("Urban Central");
+  expect(app.get(".headings").text()).toContain("Played");
+  expect(app.get(".current").text()).toContain("Urban Central");
   expect(app.findAll(".row")).toHaveLength(2);
 });
 
 test("unknown scores are not losses and an unreadable replay cannot open", async () => {
   const app = mount(LibraryPreview);
   await app.get("input[type=search]").setValue("new_map_p");
+  await app.get(".row .fields").trigger("click");
   expect(app.get(".stadium").text()).toContain("Unknown");
   expect(app.get(".stadium").text()).toContain("?");
   await app.get("input[type=search]").setValue("unreadable");

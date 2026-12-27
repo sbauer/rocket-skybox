@@ -6,15 +6,29 @@ import Match from "./Match.vue";
 import { day, label, length, olderMatches, samples, sessions, time, title, type Replay } from "./replays";
 
 const rows = ref(samples());
-const layout = ref("Table");
+const layout = ref("Sessions");
 const theme = ref("System");
 const scenario = ref("Library");
-const states = ["Library", "500 replays", "Loading", "No folder", "Empty folder", "No results", "Unreadable", "Little information"];
+const states = ["Library", "500 replays", "Loading", "No folder", "Empty folder", "Folder unavailable", "No results", "Unreadable", "Little information"];
 const older = ref<Replay[]>([]);
-const library = computed(() => scenario.value === "500 replays" ? rows.value.concat(older.value) : rows.value);
+const detected = ref(true);
+const folder = ref("auto");
+const pendingFolder = ref("auto");
+const folderState = computed(() => {
+  if (folder.value === "auto" && !detected.value) return "No folder";
+  if (folder.value === "empty") return "Empty folder";
+  if (scenario.value === "Loading" || scenario.value === "Folder unavailable") return scenario.value;
+  return null;
+});
+const browsing = computed(() => !folderState.value);
+const library = computed(() => {
+  if (!browsing.value) return [];
+  return scenario.value === "500 replays" ? rows.value.concat(older.value) : rows.value;
+});
 const empty = {
   Loading: ["Reading replays…", "Looking for matches in your replay folder."],
-  "No folder": ["Where are your replays?", "Choose a folder to start your library."],
+  "No folder": ["Where are your replays?", "We couldn’t find a replay folder. Choose one in Settings to load your library."],
+  "Folder unavailable": ["Replay folder unavailable", "Reconnect the drive for Documents/My Replays and retry, or choose another folder in Settings."],
   "Empty folder": ["No replays in this folder", "Save a replay here or choose a different folder."],
   "No results": ["No matches found", "Try another search or remove a filter."],
 };
@@ -65,7 +79,8 @@ const groups = computed(() => {
 });
 const shown = computed(() => groups.value.flat());
 const sessionLayout = computed(() => layout.value === "Sessions");
-const selected = ref(rows.value[0]!);
+const selected = ref<Replay | null>(null);
+const tabStop = computed(() => selected.value ?? shown.value[0]);
 const checked = ref<Replay[]>([]);
 const playing = ref(false);
 const hidden = ref(false);
@@ -77,12 +92,11 @@ const panel = ref("");
 const editing = ref<Replay[]>([]);
 const draft = ref({ name: "", tags: "", note: "" });
 const message = computed(() => {
-  if (scenario.value === "Loading" || scenario.value === "No folder" || scenario.value === "Empty folder")
-    return empty[scenario.value];
+  if (folderState.value) return empty[folderState.value];
   return shown.value.length ? null : empty["No results"];
 });
 watch(visible, matches => {
-  if (matches.length && !matches.includes(selected.value)) selected.value = matches[0]!;
+  if (selected.value && !matches.includes(selected.value)) selected.value = null;
   checked.value = checked.value.filter(r => matches.includes(r));
   if (list.value) list.value.scrollTop = 0;
 });
@@ -95,35 +109,52 @@ function clear() {
   filters.value = {};
   favorites.value = false;
   search.value = "";
-  if (scenario.value !== "500 replays") scenario.value = "Library";
+}
+function resetLibrary() {
+  clear();
+  playing.value = false;
+  selected.value = null;
+  checked.value = [];
+}
+function applyFolder() {
+  if (pendingFolder.value !== folder.value) {
+    resetLibrary();
+    folder.value = pendingFolder.value;
+    scenario.value = "Library";
+  }
+  modal.value?.close();
 }
 function showState(state: string) {
-  clear();
+  resetLibrary();
+  detected.value = state !== "No folder";
+  folder.value = state === "Empty folder" ? "empty" : state === "Folder unavailable" ? "custom" : "auto";
   if (state === "500 replays" && !older.value.length) older.value = olderMatches();
   scenario.value = state;
-  playing.value = false;
-  checked.value = [];
   if (state === "No results") search.value = "moonbase";
-  selected.value = rows.value.find(r => state === "Unreadable" ? r.unreadable :
-    state === "Little information" ? r.map === "new_map_p" : true)!;
+  if (state === "Unreadable") selected.value = rows.value.find(r => r.unreadable)!;
+  if (state === "Little information") selected.value = rows.value.find(r => r.map === "new_map_p")!;
   modal.value?.close();
-  void reveal();
+  if (selected.value) void reveal();
 }
 async function reveal() {
   await nextTick();
-  list.value?.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+  list.value?.querySelector<HTMLElement>('button.fields[tabindex="0"]')?.focus();
 }
-function move(event: KeyboardEvent) {
+function move(event: KeyboardEvent, row: Replay) {
   const offset = ["ArrowDown", "ArrowRight"].includes(event.key) ? 1 : -1;
   if (!["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft", "Home", "End"].includes(event.key)) return;
   event.preventDefault();
   const index = event.key === "Home" ? 0 : event.key === "End" ? shown.value.length - 1
-    : shown.value.indexOf(selected.value) + offset;
-  selected.value = shown.value[index] ?? selected.value;
-  void reveal();
+    : shown.value.indexOf(row) + offset;
+  const next = shown.value[index];
+  if (next) {
+    selected.value = next;
+    void reveal();
+  }
 }
 function open(which: string, targets: Replay[] = []) {
   panel.value = which;
+  if (which === "Settings") pendingFolder.value = folder.value;
   editing.value = targets.slice();
   const r = targets.length === 1 ? targets[0] : undefined;
   draft.value = { name: r?.name ?? "", tags: r?.tags?.join(", ") ?? "", note: r?.note ?? "" };
@@ -139,8 +170,8 @@ function save() {
   modal.value?.close();
 }
 function play(r: Replay, at = 0) {
-  if (r.unreadable) return;
   selected.value = r;
+  if (r.unreadable) return;
   start.value = at;
   playing.value = true;
   void nextTick(() => document.getElementById("return")?.focus());
@@ -177,30 +208,33 @@ onUnmounted(() => window.removeEventListener("keydown", shortcut));
         <button id="return" @click="back"><Icon name="back" /> Library</button>
         <button @click="hidden = !hidden"><Icon name="panel" />{{ hidden ? "Show" : "Hide" }} list</button>
       </template>
-      <label v-else class="search"><Icon name="search" />
+      <label v-else-if="browsing" class="search"><Icon name="search" />
         <input ref="query" v-model="search" type="search" placeholder="Search maps, players, tags, notes…" aria-label="Search replays">
         <kbd>/</kbd>
       </label>
       <button class="preview" @click="open('Preview')">Preview <Icon name="down" /></button>
+      <button v-if="!playing" @click="open('Settings')"><Icon name="settings" /> Settings</button>
     </header>
-    <Match v-if="playing" :key="selected.date" :replay="selected" :start :hidden :rows="shown" @pick="play" />
+    <Match v-if="playing && selected" :key="selected.date" :replay="selected" :start :hidden :rows="shown" @pick="play" />
     <main v-else>
       <section class="library" aria-label="Replay library">
         <div class="toolbar">
-          <h1>Library <small>{{ visible.length }}</small></h1>
-          <div class="switch">
-            <button v-for="view in ['Table', 'Sessions']" :key="view" :aria-pressed="layout === view"
-              @click="layout = view">
-              <Icon :name="view === 'Table' ? 'table' : 'sessions'" />{{ view }}
+          <h1>Library <small v-if="browsing">{{ visible.length }}</small></h1>
+          <template v-if="browsing">
+            <div class="switch">
+              <button v-for="view in ['Sessions', 'Table']" :key="view" :aria-pressed="layout === view"
+                @click="layout = view">
+                <Icon :name="view === 'Table' ? 'table' : 'sessions'" />{{ view }}
+              </button>
+            </div>
+            <button class="star" aria-label="Favorites only" title="Favorites only" :aria-pressed="favorites" @click="favorites = !favorites">
+              <Icon name="star" :solid="favorites" />
             </button>
-          </div>
-          <button class="star" aria-label="Favorites only" title="Favorites only" :aria-pressed="favorites" @click="favorites = !favorites">
-            <Icon name="star" :solid="favorites" />
-          </button>
-          <button @click="open('Filters')"><Icon name="filter" /> Filters {{ active.length || "" }}</button>
-          <select v-model="sort" aria-label="Sort by">
-            <option>Newest</option><option>Oldest</option><option v-if="layout === 'Table'">Longest</option>
-          </select>
+            <button @click="open('Filters')"><Icon name="filter" /> Filters {{ active.length || "" }}</button>
+            <select v-model="sort" aria-label="Sort by">
+              <option>Newest</option><option>Oldest</option><option v-if="layout === 'Table'">Longest</option>
+            </select>
+          </template>
         </div>
         <div v-if="active.length || search || favorites" class="chips">
           <button v-if="favorites" class="chip" @click="favorites = false">Favorites <Icon name="close" /></button>
@@ -210,11 +244,13 @@ onUnmounted(() => window.removeEventListener("keydown", shortcut));
           <button class="bare" @click="clear">Clear all</button>
         </div>
         <div v-if="message" class="empty" role="status">
-          <Icon :name="scenario === 'Loading' ? 'clock' : visible.length ? 'folder' : 'search'" />
+          <Icon :name="scenario === 'Loading' ? 'clock' : browsing ? 'search' : 'folder'" />
           <h2>{{ message[0] }}</h2><p>{{ message[1] }}</p>
-          <button v-if="scenario !== 'Loading'" @click="showState('Library')">
-            {{ !visible.length ? "Clear all" : "Choose sample folder" }}
-          </button>
+          <button v-if="browsing" @click="clear">Clear all</button>
+          <div v-else-if="scenario !== 'Loading'" class="spread">
+            <button v-if="scenario === 'Folder unavailable'" @click="scenario = 'Library'">Retry</button>
+            <button class="primary" @click="open('Settings')">Open Settings</button>
+          </div>
         </div>
         <template v-else>
           <div v-if="checked.length" class="bulk">
@@ -239,10 +275,10 @@ onUnmounted(() => window.removeEventListener("keydown", shortcut));
                 <strong v-if="group.some(r => r.result)">{{ group.filter(r => r.result === "Win").length }}W · {{ group.filter(r => r.result === "Loss").length }}L</strong>
               </section>
               <div v-for="r in group" :key="r.date" class="columns row" :class="{ current: selected === r }">
-                <input v-model="checked" type="checkbox" :value="r" :tabindex="selected === r ? 0 : -1"
+                <input v-model="checked" type="checkbox" :value="r" :tabindex="tabStop === r ? 0 : -1"
                   :aria-label="`Select ${title(r)} ${time(r)}`">
-                <button class="fields" :aria-current="selected === r" :tabindex="selected === r ? 0 : -1"
-                  @click="selected = r" @dblclick="play(r)" @keydown="move" @keydown.enter.prevent="play(r)">
+                <button class="fields" :aria-current="selected === r" :tabindex="tabStop === r ? 0 : -1"
+                  @click="selected = r" @dblclick="play(r)" @keydown="move($event, r)" @keydown.enter.prevent="play(r)">
                   <span class="date"><strong>{{ label(r) }}</strong><small>{{ time(r) }}</small></span>
                   <span class="map">
                     <strong :title="title(r)"><bdi>{{ title(r) }}</bdi></strong>
@@ -256,7 +292,7 @@ onUnmounted(() => window.removeEventListener("keydown", shortcut));
                   </span>
                   <span class="duration">{{ length(r.seconds) }}</span>
                 </button>
-                <button class="bare star" :tabindex="selected === r ? 0 : -1" :aria-label="`Favorite ${title(r)}`"
+                <button class="bare star" :tabindex="tabStop === r ? 0 : -1" :aria-label="`Favorite ${title(r)}`"
                   :aria-pressed="!!r.favorite" @click="r.favorite = !r.favorite">
                   <Icon name="star" :solid="r.favorite" />
                 </button>
@@ -265,7 +301,7 @@ onUnmounted(() => window.removeEventListener("keydown", shortcut));
           </div>
         </template>
       </section>
-      <Details v-if="!message" :key="selected.date" :replay="selected" @play="play(selected, $event)"
+      <Details v-if="selected && !message" :key="selected.date" :replay="selected" @play="play(selected, $event)"
         @organize="open('Organize', [selected])" @favorite="selected.favorite = !selected.favorite" />
     </main>
     <dialog ref="modal" aria-labelledby="heading">
@@ -273,7 +309,22 @@ onUnmounted(() => window.removeEventListener("keydown", shortcut));
         <h2 id="heading">{{ panel }}</h2>
         <button class="bare" aria-label="Close" @click="modal?.close()"><Icon name="close" /></button>
       </div>
-      <form v-if="panel === 'Filters'" @submit.prevent="modal?.close()">
+      <form v-if="panel === 'Settings'" @submit.prevent="applyFolder">
+        <h3>Replay library</h3>
+        <label>Replay folder
+          <select v-model="pendingFolder">
+            <option value="auto">Automatic · {{ detected ? "Rocket League/TAGame/Demos" : "No folder found" }}</option>
+            <option value="custom">Custom · Documents/My Replays</option>
+            <option value="empty">Custom · Documents/Empty folder</option>
+          </select>
+        </label>
+        <p class="muted">Preview only. These are sample folders. No files are read or moved.</p>
+        <div class="spread">
+          <button type="button" @click="modal?.close()">Cancel</button>
+          <button class="primary" :disabled="pendingFolder === folder">Save</button>
+        </div>
+      </form>
+      <form v-else-if="panel === 'Filters'" @submit.prevent="modal?.close()">
         <div class="grid">
           <label v-for="(options, key) in choices" :key="key">{{ key }}
             <select v-model="filters[key]" :aria-label="key">
