@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import type { LibraryReplay, ReadableReplay } from "./library";
-import { parseDate, search, toRow, toRows } from "./replays";
+import { parseDate, search, sessions, toRow, toRows } from "./replays";
 import { unknownMatch } from "../tests/library";
 
 function replay(fields: Partial<ReadableReplay> = {}): LibraryReplay {
@@ -25,6 +25,16 @@ function replay(fields: Partial<ReadableReplay> = {}): LibraryReplay {
 }
 
 const row = (fields?: Partial<ReadableReplay>) => toRow(replay(fields), "en-GB");
+
+test("sessions use consecutive recorded times, including across midnight, not a fixed hour", () => {
+  const games = ["11-00", "11-15", "11-30", "11-45", "12-10", "13-10", "23-59"]
+    .map((time) => row({ date: `2026-12-20:${time}` }));
+  const next = row({ date: "2026-12-21 00-58-59" });
+  const unknown = row({ date: null });
+  expect(sessions([unknown, ...games, next])).toEqual([
+    [next, games[6]], [games[5]], games.slice(0, 5).reverse(), [unknown],
+  ]);
+});
 
 test.each([
   ["2026-12-20 21-14-05", "2026-12-20T21:14:05.000Z"],

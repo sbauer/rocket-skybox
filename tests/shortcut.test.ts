@@ -27,6 +27,15 @@ function start(platform: string) {
 const TAKEN = { taken: true, sent: ["toggle-list"] };
 const LEFT = { taken: false, sent: [] };
 
+test("only plain Escape in the frame asks to return to the library", () => {
+  const press = start("MacIntel");
+  expect(press("Escape").sent).toEqual(["return-to-library"]);
+  expect(press("Escape", { repeat: true })).toEqual(LEFT);
+  expect(press("Escape", { shiftKey: true })).toEqual(LEFT);
+  vi.stubGlobal("top", window);
+  expect(press("Escape")).toEqual(LEFT);
+});
+
 test.each([
   ["MacIntel", { metaKey: true }, { ctrlKey: true }],
   ["Win32", { ctrlKey: true }, { metaKey: true }],

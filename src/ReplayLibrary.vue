@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from "vue";
+import Icon from "./Icon.vue";
 import { chooseReplayFolder, listReplays, type Library } from "./library";
 import { explain, type Problem } from "./problems";
-import { search, toRows, type Row } from "./replays";
+import { search, sessions, toRows, type Row } from "./replays";
 
-// Names and messages come from files of other people, so show them only as text.
-const { current = null, busy } = defineProps<{
-  /** The key of the row whose replay is beside the list. */
+const { current = null, busy, playing = false, hidden = false } = defineProps<{
   current?: string | null;
-  /** Whether a replay is being opened. Only one can be at a time. */
   busy: boolean;
+  playing?: boolean;
+  hidden?: boolean;
 }>();
 const emit = defineEmits<{ open: [replay: Row] }>();
 
@@ -19,14 +19,46 @@ const chooseError = ref("");
 const loading = ref(false);
 const choosing = ref(false);
 const query = ref("");
-const chooseButton = useTemplateRef("chooseButton");
+const mode = ref("");
+const size = ref("");
+const result = ref("");
+const layout = ref("Sessions");
+const oldest = ref(false);
+const selected = ref<string | null>(null);
+const focused = ref<string | null>(null);
+const settings = useTemplateRef("settings");
+const filters = useTemplateRef("filters");
+const settingsButton = useTemplateRef("settingsButton");
+const input = useTemplateRef("input");
 const list = useTemplateRef("list");
 
 const rows = computed(() => toRows(library.value?.replays ?? []));
-const found = computed(() => search(rows.value, query.value));
+const groups = computed(() => sessions(rows.value));
+const modes = computed(() => new Set(rows.value.map((row) => row.details[1]).filter(Boolean)));
+const sizes = computed(() => new Set(rows.value.map((row) => row.teamSize).filter(Boolean)));
+const active = computed(() => [mode.value, size.value, result.value].filter(Boolean));
+const found = computed(() => search(rows.value, query.value).filter((row) =>
+  (!mode.value || row.details[1] === mode.value) &&
+  (!size.value || row.teamSize === size.value) &&
+  (!result.value || row.result === result.value),
+));
+const cards = computed(() => layout.value === "Sessions" && !playing);
+const visible = computed(() => {
+  const matches = new Set(found.value);
+  const filtered = groups.value.map((group) => group.filter((row) => matches.has(row)))
+    .filter((group) => group.length);
+  if (oldest.value) {
+    const undated = filtered.at(-1)?.[0]?.played === null ? filtered.pop() : undefined;
+    filtered.reverse().forEach((group) => group.reverse());
+    if (undated) filtered.push(undated);
+  }
+  return filtered;
+});
+const ordered = computed(() => visible.value.flat());
+const details = computed(() => found.value.find((row) => row.key === selected.value));
+const marked = computed(() => playing ? current : details.value?.key);
 const folder = computed(() => {
   const path = library.value?.directory ?? "";
-  // The last part, on every system. Only `/` has none.
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 });
 const count = computed(() => {
@@ -35,17 +67,45 @@ const count = computed(() => {
   return found.value.length === all ? replays : `${found.value.length} of ${replays}`;
 });
 
-// Tab goes to one row only, and the arrow keys to the others: a list can have hundreds.
-const focused = ref<string | null>(null);
+function sessionLabel(group: Row[]) {
+  const first = group[oldest.value ? 0 : group.length - 1]!;
+  const last = group[oldest.value ? group.length - 1 : 0]!;
+  if (first.played === null) return "Unknown date";
+  if (first.day !== last.day) return `${first.details[0]} – ${last.details[0]}`;
+  return `${first.day} · ${first.time}${first === last ? "" : ` – ${last.time}`}`;
+}
+
+function clear() {
+  query.value = mode.value = size.value = result.value = "";
+}
+
 const tabStop = computed(() => {
-  const keys = found.value.map((row) => row.key);
-  return [focused.value, current].find((key) => key !== null && keys.includes(key)) ?? keys[0];
+  const keys = ordered.value.map((row) => row.key);
+  return [focused.value, marked.value].find((key) => key && keys.includes(key)) ?? keys[0];
 });
+
+function restoreFocus() {
+  const row = list.value?.querySelector<HTMLButtonElement>('[aria-current="true"]');
+  (row ?? input.value)?.focus();
+  row?.scrollIntoView({ block: "nearest" });
+}
+
+function closeDialogs() {
+  settings.value?.close();
+  filters.value?.close();
+}
+defineExpose({ restoreFocus, closeDialogs });
 
 function moveFocus(event: KeyboardEvent) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const buttons = [...(list.value?.querySelectorAll("button") ?? [])];
-  const at = buttons.findIndex((button) => button === document.activeElement);
+  const at = buttons.findIndex((button) => button === event.target);
+  if (at < 0) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    if (!event.repeat) select(ordered.value[at]!, true);
+    return;
+  }
   const last = buttons.length - 1;
   const moves: Record<string, number> = {
     ArrowUp: Math.max(at - 1, 0),
@@ -53,39 +113,69 @@ function moveFocus(event: KeyboardEvent) {
     Home: 0,
     End: last,
   };
+  if (cards.value) {
+    moves.ArrowLeft = moves.ArrowUp!;
+    moves.ArrowRight = moves.ArrowDown!;
+    // A session may end with a partial row, or just one full-width card.
+    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      moves[event.key] = at;
+      const direction = event.key === "ArrowUp" ? -1 : 1;
+      const here = buttons[at]!.getBoundingClientRect();
+      let distance = Infinity;
+      let line: number | undefined;
+      for (let i = at + direction; buttons[i]; i += direction) {
+        const rect = buttons[i]!.getBoundingClientRect();
+        if (Math.abs(rect.top - here.top) < 2) continue;
+        line ??= rect.top;
+        if (Math.abs(rect.top - line) >= 2) break;
+        if (Math.abs(rect.left - here.left) < distance) {
+          moves[event.key] = i;
+          distance = Math.abs(rect.left - here.left);
+        }
+      }
+    }
+  }
   const to = moves[event.key];
-  if (to === undefined) return;
-  // Otherwise, the list scrolls too.
+  if (typeof to !== "number") return;
   event.preventDefault();
   buttons[to]?.focus();
 }
 
-// The first results are the newest ones.
-watch(
-  query,
-  () => {
-    if (list.value) list.value.scrollTop = 0;
-  },
-  { flush: "post" },
-);
+function shortcut(event: KeyboardEvent) {
+  if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || hidden ||
+      settings.value?.open || filters.value?.open || event.target === input.value) return;
+  event.preventDefault();
+  input.value?.focus();
+}
+onMounted(() => addEventListener("keydown", shortcut));
+onUnmounted(() => removeEventListener("keydown", shortcut));
+
+watch([query, mode, size, result, oldest, layout], () => {
+  if (list.value) list.value.scrollTop = 0;
+}, { flush: "post" });
 
 let loads = 0;
 void load();
 
 async function load() {
-  // Only the last call counts. An older one can still end well after it, because the
-  // app may have finished that list just before the new call.
+  // An older list can arrive even after a different folder has loaded.
   const number = ++loads;
   loading.value = true;
   try {
     const newLibrary = await listReplays();
     if (number !== loads) return;
+    const restore = list.value?.contains(document.activeElement);
     library.value = newLibrary;
     problem.value = null;
+    if (!rows.value.some((row) => row.key === selected.value)) selected.value = null;
+    if (restore) void nextTick(() => {
+      if (document.activeElement === document.body) {
+        list.value?.querySelector<HTMLButtonElement>('[tabindex="0"]')?.focus();
+      }
+    });
   } catch (error) {
     if (number !== loads) return;
     const newProblem = explain(error);
-    // The app got the calls in another order, and dropped this one.
     if (newProblem === null) return load();
     library.value = null;
     problem.value = newProblem;
@@ -93,7 +183,6 @@ async function load() {
   loading.value = false;
 }
 
-// These buttons keep the focus while they can't be used, so they are not `disabled`.
 function refresh() {
   if (loading.value) return;
   chooseError.value = "";
@@ -106,311 +195,223 @@ async function chooseFolder() {
   chooseError.value = "";
   try {
     if (await chooseReplayFolder()) {
-      // These belong to the folder before.
       library.value = null;
       problem.value = null;
-      query.value = "";
+      selected.value = focused.value = null;
+      clear();
       void load();
-      // The button in the message is gone now.
+      settings.value?.close();
       await nextTick();
-      if (document.activeElement === document.body) chooseButton.value?.focus();
+      settingsButton.value?.focus();
     }
   } catch (error) {
     chooseError.value = String(error);
+  } finally {
+    choosing.value = false;
   }
-  choosing.value = false;
 }
 
-function open(row: Row) {
-  if (!busy) emit("open", row);
+function select(row: Row, playNow = playing) {
+  if (busy || (playing && !row.readable)) return;
+  selected.value = row.key;
+  if (playNow && row.readable) emit("open", row);
+}
+
+// Showing details can move another card or the pane under a stationary pointer.
+// A changed target can also restart the webview's native click count at one.
+let firstClick: { row: Row; x: number; y: number; time: number } | undefined;
+
+function clickRow(row: Row, event: MouseEvent) {
+  if (row.readable && !playing && !busy && !details.value && event.detail === 1) {
+    firstClick = { row, x: event.clientX, y: event.clientY, time: event.timeStamp };
+  }
+  select(row, playing || (event.detail === 2 && details.value === row));
+}
+
+function followClick(event: MouseEvent) {
+  const first = firstClick;
+  firstClick = undefined;
+  if (!first || playing || !event.detail || first.row !== details.value) return;
+  if (event.detail !== 2 && event.timeStamp - first.time > 500) return;
+  if (Math.hypot(event.clientX - first.x, event.clientY - first.y) > 5) return;
+  event.preventDefault();
+  event.stopPropagation();
+  select(first.row, true);
 }
 </script>
 
 <template>
-  <section class="library" aria-label="Replay library">
-    <div class="tools">
-      <input
-        v-model="query"
-        type="search"
-        placeholder="Search"
+  <header>
+    <slot name="navigation" />
+    <label v-show="!hidden" class="search">
+      <Icon name="search" />
+      <input ref="input" v-model="query" type="search" placeholder="Search maps, players, replays…"
         aria-label="Search by replay, player, map, date, mode, size, length or saver result"
-        autocomplete="off"
-        spellcheck="false"
-      />
-      <div class="buttons">
-        <button
-          ref="chooseButton"
-          type="button"
-          tabindex="0"
-          :aria-disabled="choosing"
-          @click="chooseFolder"
-        >
-          Choose folder...
-        </button>
-        <button type="button" tabindex="0" :aria-disabled="loading" @click="refresh">
-          Refresh
-        </button>
+        autocomplete="off" spellcheck="false" />
+      <kbd>/</kbd>
+    </label>
+    <slot name="actions" />
+    <button ref="settingsButton" tabindex="0" class="settings" @click="settings?.showModal()">
+      <Icon name="settings" /> Settings
+    </button>
+  </header>
+  <div class="workspace" :class="{ playing }" @click.capture="followClick">
+    <section v-show="!hidden" class="library" aria-label="Replay library">
+      <div class="toolbar">
+        <h1>Library <small v-if="library">{{ found.length }}</small></h1>
+        <template v-if="rows.length && !playing">
+          <div class="switch">
+            <button v-for="view in ['Sessions', 'Table']" :key="view" tabindex="0"
+              :aria-pressed="layout === view" @click="layout = view">
+              <Icon :name="view === 'Table' ? 'table' : 'sessions'" />{{ view }}
+            </button>
+          </div>
+          <button tabindex="0" class="filter" @click="filters?.showModal()">
+            <Icon name="filter" /> Filters {{ active.length || "" }}
+          </button>
+          <select v-model="oldest" aria-label="Sort by">
+            <option :value="false">Newest</option><option :value="true">Oldest</option>
+          </select>
+        </template>
+        <button class="refresh" tabindex="0" :aria-disabled="loading" @click="refresh">Refresh</button>
       </div>
-      <p class="status" role="status">
-        <template v-if="loading">Loading replays...</template>
-        <span v-else-if="library" :title="library.directory">{{ count }} in <bdi>{{ folder }}</bdi></span>
-      </p>
-      <p v-if="chooseError" class="error" role="alert">{{ chooseError }}</p>
-    </div>
-
-    <ul v-if="found.length > 0" ref="list" role="list" @keydown="moveFocus">
-      <li v-for="row in found" :key="row.key">
-        <button
-          type="button"
-          class="replay"
-          :tabindex="row.key === tabStop ? 0 : -1"
-          :class="{ unreadable: !row.readable }"
-          :aria-current="row.key === current"
-          :aria-disabled="busy"
-          :title="row.name ? `${row.name}\n${row.file}` : row.file"
-          @focus="focused = row.key"
-          @click="open(row)"
-        >
-          <span class="line">
-            <bdi class="title">{{ row.title }}</bdi>
-            <span v-if="row.score" class="score">
-              <span class="hidden">Blue </span>
-              <span class="blue">{{ row.score.blue }}</span>
-              -
-              <span class="hidden">Orange </span>
-              <span class="orange">{{ row.score.orange }}</span>
-            </span>
-          </span>
-          <bdi v-if="row.name" class="name">{{ row.name }}</bdi>
-          <span class="details">
-            <template v-for="(detail, index) in row.details" :key="index">
-              <template v-if="index > 0"> · </template><bdi>{{ detail }}</bdi>
-            </template>
-          </span>
-          <span v-if="row.match.length" class="details">{{ row.match.join(" · ") }}</span>
-          <span
-            v-if="row.teams.length"
-            class="details roster"
-            :title="row.teams.map(team => `${team.label}: ${team.names.join(', ')}`).join('\n')"
-          >
-            <template v-for="(team, index) in row.teams" :key="team.label">
-              <span v-if="index > 0" aria-hidden="true"> / </span>
-              <span class="hidden">{{ team.label }} </span>
-              <span :class="{ blue: team.label === 'Blue', orange: team.label === 'Orange' }">
-                <template v-for="(player, i) in team.names" :key="i">
-                  <template v-if="i > 0">, </template><bdi>{{ player }}</bdi>
+      <div v-if="active.length || query" class="chips">
+        <button v-if="mode" tabindex="0" @click="mode = ''"><bdi>{{ mode }}</bdi><Icon name="close" /></button>
+        <button v-if="size" tabindex="0" @click="size = ''">{{ size }}<Icon name="close" /></button>
+        <button v-if="result" tabindex="0" @click="result = ''">{{ result }}<Icon name="close" /></button>
+        <button tabindex="0" @click="clear">Clear all</button>
+      </div>
+      <ul v-if="found.length" ref="list" :class="{ cards, table: !cards && !playing }"
+        role="list" @keydown="moveFocus">
+        <li v-if="!cards && !playing" class="fields headings" aria-hidden="true">
+          <span>Played</span><span>Replay</span><span class="roster">Players</span>
+          <span>Result</span><span>Score</span><span class="duration">Length</span>
+        </li>
+        <template v-for="group in visible" :key="group[0]!.played ?? 'unknown'">
+          <li v-if="cards" class="session" role="presentation">
+            <h2>{{ sessionLabel(group) }}</h2>
+            <small>{{ group.length }} {{ group.length === 1 ? "replay" : "replays" }}</small>
+          </li>
+          <li v-for="row in group" :key="row.key" :class="{ single: group.length === 1 }">
+            <button class="fields replay" :tabindex="row.key === tabStop ? 0 : -1"
+              :class="{ unreadable: !row.readable }"
+              :aria-current="row.key === marked" :aria-disabled="busy || (playing && !row.readable)"
+              :title="row.name ? `${row.name}\n${row.file}` : row.file"
+              @focus="focused = row.key" @click="clickRow(row, $event)">
+              <span class="date"><strong>{{ row.day }}</strong><small>{{ row.time }}</small></span>
+              <span class="map">
+                <strong class="title"><bdi>{{ row.title }}</bdi></strong>
+                <small>
+                  <bdi>{{ row.readable ? row.details[1] : row.details[0] }}</bdi>
+                  {{ row.teamSize }}<template v-if="row.name && (row.details[1] || row.teamSize)"> · </template>
+                  <bdi v-if="row.name">{{ row.name }}</bdi>
+                </small>
+              </span>
+              <span class="roster" :title="row.teams.map(team => `${team.label}: ${team.names.join(', ')}`).join('\n')">
+                <template v-for="(team, index) in row.teams" :key="team.label">
+                  <span v-if="index" aria-hidden="true"> / </span>
+                  <span class="hidden">{{ team.label }} </span>
+                  <span :class="{ blue: team.label === 'Blue', orange: team.label === 'Orange' }">
+                    <template v-for="(player, i) in team.names" :key="i">
+                      <template v-if="i">, </template><bdi>{{ player }}</bdi>
+                    </template>
+                  </span>
                 </template>
               </span>
-            </template>
-          </span>
-        </button>
-      </li>
-    </ul>
-    <div v-else-if="problem" class="message" role="alert">
-      <h2>{{ problem.title }}</h2>
-      <p>{{ problem.message }}</p>
-      <button
-        v-if="problem.folder"
-        type="button"
-        tabindex="0"
-        :aria-disabled="choosing"
-        @click="chooseFolder"
-      >
-        Choose folder...
+              <span class="result" :class="{ win: row.result === 'Saver: win', loss: row.result === 'Saver: loss' }">
+                {{ row.result || (row.readable ? "Unknown" : "File error") }}
+              </span>
+              <span class="score">
+                <small v-if="row.forfeit" title="Forfeit">FF</small>
+                <template v-if="row.score">
+                  <span class="blue"><span class="hidden">Blue </span>{{ row.score.blue }}</span> –
+                  <span class="orange"><span class="hidden">Orange </span>{{ row.score.orange }}</span>
+                </template>
+                <template v-else>—</template>
+              </span>
+              <span class="duration">{{ row.duration ? `~${row.duration}` : "—" }}</span>
+            </button>
+          </li>
+        </template>
+      </ul>
+      <div v-else-if="problem" class="message" role="alert">
+        <h2>{{ problem.title }}</h2>
+        <p>{{ problem.message }}</p>
+        <button v-if="problem.folder" class="primary" tabindex="0" @click="settings?.showModal()">Open Settings</button>
+        <button tabindex="0" :aria-disabled="loading" @click="refresh">Retry</button>
+      </div>
+      <div v-else-if="library && !rows.length" class="message">
+        <h2>No replays here</h2>
+        <p>This folder has no replay files. Choose another one, or refresh after saving a replay.</p>
+        <button tabindex="0" @click="settings?.showModal()">Open Settings</button>
+      </div>
+      <div v-else-if="library" class="message">
+        <h2>Nothing found</h2>
+        <p>No replay matches this search and filters.</p>
+        <button tabindex="0" @click="clear">Clear all</button>
+      </div>
+      <footer>
+        <p class="status" role="status">
+          <template v-if="loading">Loading replays...</template>
+          <span v-else-if="library" :title="library.directory">{{ count }} in <bdi>{{ folder }}</bdi></span>
+        </p>
+        <slot v-if="!playing" name="version" />
+      </footer>
+    </section>
+    <aside v-if="details && !playing" :key="details.key" aria-label="Replay details">
+      <button class="close" tabindex="0" aria-label="Close details" @click="selected = null; restoreFocus()">
+        <Icon name="close" />
+      </button>
+      <h2><bdi>{{ details.title }}</bdi></h2>
+      <p v-if="details.name"><bdi>{{ details.name }}</bdi></p>
+      <p>{{ details.details.join(" · ") }}</p>
+      <p v-if="details.error">{{ details.error }}</p>
+      <div v-if="details.score" class="stadium">
+        <div><span>Blue</span>{{ details.score.blue }}</div>
+        <div><span>Orange</span>{{ details.score.orange }}</div>
+      </div>
+      <p v-if="details.match.length">{{ details.match.join(" · ") }}</p>
+      <button class="primary" tabindex="0" :disabled="busy || !details.readable" @click="select(details, true)">
+        <Icon name="play" /> Play replay
+      </button>
+      <section v-for="team in details.teams" :key="team.label">
+        <h3>{{ team.label }}</h3>
+        <p v-for="(name, i) in team.names" :key="i"><bdi>{{ name }}</bdi></p>
+      </section>
+      <section>
+        <h3>File</h3>
+        <p><bdi>{{ details.file }}</bdi></p>
+      </section>
+    </aside>
+    <slot />
+  </div>
+  <dialog ref="settings" aria-labelledby="settings-title" @close="chooseError = ''">
+    <h2 id="settings-title">Settings</h2>
+    <h3>Replay library</h3>
+    <p><bdi>{{ library?.directory ?? problem?.title ?? "Loading replays..." }}</bdi></p>
+    <p>Choose the folder Skybox reads. This does not change where Rocket League saves replays.</p>
+    <p v-if="chooseError" class="error" role="alert">{{ chooseError }}</p>
+    <div class="buttons">
+      <button tabindex="0" @click="settings?.close()">Cancel</button>
+      <button class="primary choose" tabindex="0" :aria-disabled="choosing" @click="chooseFolder">Choose folder...</button>
+    </div>
+  </dialog>
+  <dialog ref="filters" aria-labelledby="filters-title">
+    <h2 id="filters-title">Filters</h2>
+    <label>Mode<select v-model="mode"><option value="">Any</option>
+      <option v-for="item in modes" :key="item" :value="item">{{ item }}</option>
+    </select></label>
+    <label>Team size<select v-model="size"><option value="">Any</option>
+      <option v-for="item in sizes" :key="item">{{ item }}</option>
+    </select></label>
+    <label>Result<select v-model="result"><option value="">Any</option>
+      <option>Saver: win</option><option>Saver: loss</option>
+    </select></label>
+    <div class="buttons">
+      <button tabindex="0" @click="clear">Clear all</button>
+      <button tabindex="0" class="primary" @click="filters?.close()">
+        Show {{ found.length }} {{ found.length === 1 ? "replay" : "replays" }}
       </button>
     </div>
-    <div v-else-if="library && rows.length === 0" class="message">
-      <h2>No replays here</h2>
-      <p>This folder has no replay files. Choose another one, or refresh after saving a replay.</p>
-    </div>
-    <div v-else-if="library" class="message">
-      <h2>Nothing found</h2>
-      <p>No replay matches this search.</p>
-    </div>
-  </section>
+  </dialog>
 </template>
-
-<style scoped>
-.library {
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  border-right: 1px solid var(--line);
-  flex-direction: column;
-}
-
-.tools {
-  display: grid;
-  padding: 0.25rem 0.75rem 0.5rem;
-  border-bottom: 1px solid var(--line);
-  gap: 0.5rem;
-}
-
-input {
-  box-sizing: border-box;
-  width: 100%;
-  padding: 0.25rem 0.5rem;
-  border: 1px solid var(--line);
-  appearance: none;
-  background: none;
-  border-radius: 0.375rem;
-  color: inherit;
-  font: inherit;
-}
-
-input:focus-visible {
-  outline: 2px solid var(--accent);
-}
-
-.buttons {
-  display: flex;
-  gap: 0.5rem;
-}
-
-.buttons button {
-  padding-inline: 0.5rem;
-  font-size: 0.875rem;
-  white-space: nowrap;
-}
-
-.buttons button:first-child {
-  flex: 1;
-}
-
-.status {
-  overflow: hidden;
-  min-height: 1.5em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.status,
-.details,
-.name {
-  color: var(--quiet);
-  font-size: 0.8125rem;
-}
-
-/* Messages can be very long. They scroll, and leave room for the list. */
-.error {
-  overflow: auto;
-  max-height: 6rem;
-  font-size: 0.875rem;
-  overflow-wrap: anywhere;
-}
-
-ul {
-  overflow: hidden auto;
-  min-height: 0;
-  padding: 0;
-  margin: 0;
-  flex: 1;
-  list-style: none;
-}
-
-/* So that the hidden texts scroll with the list and not with the window. */
-li {
-  position: relative;
-  border-bottom: 1px solid var(--line);
-}
-
-.replay {
-  display: grid;
-  width: 100%;
-  padding: 0.5rem 0.75rem;
-  border: 0;
-  background: none;
-  border-radius: 0;
-  color: inherit;
-  font: inherit;
-  grid-template-columns: minmax(0, 1fr);
-  text-align: start;
-}
-
-.replay:hover {
-  background: var(--hover);
-}
-
-.replay[aria-current="true"] {
-  background: var(--current);
-  box-shadow: inset 3px 0 var(--accent);
-}
-
-/* The list would cut off an outline outside of the row. */
-.replay:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-.line {
-  display: flex;
-  gap: 0.75rem;
-}
-
-.title,
-.name,
-.details {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.title {
-  flex: 1;
-  font-weight: 600;
-}
-
-.unreadable .title {
-  color: var(--quiet);
-  font-weight: inherit;
-}
-
-/* A damaged replay can have a score of any size. */
-.score {
-  overflow: hidden;
-  max-width: 60%;
-  text-overflow: ellipsis;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.blue {
-  color: var(--blue);
-}
-
-.orange {
-  color: var(--orange);
-}
-
-/* Only for screen readers. */
-.hidden {
-  position: absolute;
-  overflow: hidden;
-  width: 1px;
-  height: 1px;
-  clip-path: inset(50%);
-}
-
-.message {
-  overflow: auto;
-  min-height: 0;
-  padding: 1.5rem 0.75rem;
-  overflow-wrap: anywhere;
-  text-align: center;
-  white-space: pre-line;
-}
-
-.message h2 {
-  font-size: 1rem;
-}
-
-.message button {
-  margin-top: 1rem;
-}
-
-.message p {
-  margin-top: 0.5rem;
-  font-size: 0.875rem;
-}
-</style>

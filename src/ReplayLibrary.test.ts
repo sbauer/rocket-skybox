@@ -3,6 +3,7 @@ import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { afterEach, expect, test } from "vitest";
 import type { LibraryReplay } from "./library";
 import ReplayLibrary from "./ReplayLibrary.vue";
+import "./style.css";
 import { unknownMatch } from "../tests/library";
 
 enableAutoUnmount(afterEach);
@@ -78,14 +79,13 @@ function start(props: { busy?: boolean; current?: string } = {}) {
       }),
   );
   const wrapper = mount(ReplayLibrary, {
-    props: { busy: false, ...props },
+    props: { busy: false, playing: !!props.current, ...props },
     attachTo: document.body,
   });
-  const [choose, refresh] = wrapper.findAll(".buttons button");
   return {
     wrapper,
-    choose: choose!,
-    refresh: refresh!,
+    choose: wrapper.get(".choose"),
+    refresh: wrapper.get(".refresh"),
     calls,
     list: (replays: LibraryReplay[], directory = "/home/Demos") =>
       calls.at(-1)!.answer({ directory, replays }),
@@ -103,8 +103,37 @@ test("lists the replays in the order of the app", async () => {
   expect(calls.map((call) => call.command)).toEqual(["list_replays"]);
   expect(titles()).toEqual(["Sovereign Heights", "Beckwith Park", "Sovereign Heights"]);
   expect(status()).toBe("3 replays in Demos");
-  await wrapper.findAll("li button")[2]!.trigger("click");
+  const third = wrapper.findAll("li button")[2]!;
+  await third.trigger("click", { detail: 1 });
+  await third.trigger("click", { detail: 2 });
   expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/3.replay" }]]);
+});
+
+test.each([
+  ["Sessions", 1, ".replay", 1],
+  ["Sessions", 2, "aside h2", 2],
+  ["Table", 2, "aside .close", 1],
+] as const)("a double-click in %s plays the original row after details move the target (%i, %s)", async (layout, index, target, detail) => {
+  const { wrapper, list } = start();
+  await list([readable(1), readable(2), readable(3)]);
+  if (layout === "Table") await wrapper.get(".switch button:last-child").trigger("click");
+  const position = { clientX: index === 1 ? 705 : 1080, clientY: 214 };
+  await wrapper.findAll(".replay")[index]!.trigger("click", { ...position, detail: 1 });
+  expect(wrapper.emitted("open")).toBeUndefined();
+  const second = target === ".replay" ? wrapper.findAll(target)[2]! : wrapper.get(target);
+  await second.trigger("click", { ...position, detail });
+  expect(wrapper.emitted("open")).toMatchObject([[{ path: `/d/${index + 1}.replay` }]]);
+  expect(wrapper.get("aside").text()).toContain(`${index + 1}.replay`);
+});
+
+test("moving the pointer to a different card selects it without playing", async () => {
+  const { wrapper, list } = start();
+  await list([readable(1), readable(2)]);
+  const rows = wrapper.findAll(".replay");
+  await rows[0]!.trigger("click", { detail: 1, clientX: 90 });
+  await rows[1]!.trigger("click", { detail: 1, clientX: 400 });
+  expect(wrapper.get("aside").text()).toContain("2.replay");
+  expect(wrapper.emitted("open")).toBeUndefined();
 });
 
 test("shows hostile texts only as text", async () => {
@@ -142,9 +171,10 @@ test("searches both rosters and shows the saver's result only when known", async
   await wrapper.get("input").setValue("nova img 2v2 6:09 win forfeit");
   expect(wrapper.findAll(".replay")).toHaveLength(1);
   const row = wrapper.get(".replay");
-  expect(row.text()).toContain("2v2 · ~6:09 · Saver: win · Forfeit");
   expect(row.text()).toContain(`${HOSTILE} (bot)`);
   await row.trigger("click");
+  expect(wrapper.get("aside").text()).toContain("2v2 · ~6:09 · Saver: win · Forfeit");
+  await wrapper.get("aside .primary").trigger("click");
   expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/1.replay" }]]);
   expect(calls).toHaveLength(1);
 });
@@ -180,13 +210,51 @@ test("bounds the rendered and searchable roster for a damaged replay", async () 
   expect(wrapper.find(".replay").exists()).toBe(false);
 });
 
-test("an unreadable replay stays in the list and can be tried", async () => {
+test("a named replay without mode or size has no leading separator or empty summary", async () => {
   const { wrapper, list } = start();
-  await list([unreadable(1, "broken.replay"), readable(2)]);
-  const row = wrapper.get("li button");
+  await list([readable(1, { match_type: null, name: "Overtime" })]);
+  expect(wrapper.get(".map small").text()).toBe("Overtime");
+  await wrapper.get(".replay").trigger("click");
+  expect(wrapper.findAll("aside p").every((p) => p.text())).toBe(true);
+});
+
+test("a session filtered to one replay still shows its estimated length", async () => {
+  const { wrapper, list } = start();
+  await list([readable(1, { length_seconds: 369 }), readable(2)]);
+  await wrapper.get("input").setValue("sovereign");
+  const duration = wrapper.get(".single .duration");
+  expect(duration.text()).toBe("~6:09");
+  expect(duration.isVisible()).toBe(true);
+});
+
+test("an unreadable card does not intercept a second click on the details pane", async () => {
+  const { wrapper, list } = start();
+  await list([unreadable(1, "broken.replay")]);
+  await wrapper.get(".replay").trigger("click", { detail: 1 });
+  await wrapper.get("aside .close").trigger("click", { detail: 1 });
+  expect(wrapper.find("aside").exists()).toBe(false);
+  expect(wrapper.emitted("open")).toBeUndefined();
+});
+
+test("unreadable files show their names and errors but can't start playback", async () => {
+  const { wrapper, list } = start();
+  const file = `${HOSTILE.repeat(10)}.replay`;
+  await list([unreadable(1, "broken.replay"), readable(2), unreadable(3, file)]);
+  const row = wrapper.findAll("li button")[1]!;
   expect(row.text()).toContain("broken.replay");
   expect(row.text()).toContain("Can't be read");
   await row.trigger("click");
+  expect(wrapper.get("aside").text()).toContain("damaged");
+  expect(wrapper.get("aside .primary").attributes()).toHaveProperty("disabled");
+  await row.trigger("click", { detail: 2 });
+  await wrapper.get(".switch button:last-child").trigger("click");
+  const other = wrapper.findAll("li button")[2]!;
+  expect(other.attributes("title")).toBe(file);
+  await other.trigger("keydown", { key: "Enter" });
+  expect(wrapper.get("aside").text()).toContain(file);
+  expect(wrapper.find("img").exists()).toBe(false);
+  expect(wrapper.emitted("open")).toBeUndefined();
+  await wrapper.get("li button").trigger("keydown", { key: "Enter" });
   expect(wrapper.emitted("open")).toHaveLength(1);
 });
 
@@ -253,12 +321,17 @@ test("an empty folder and a missing one look different", async () => {
   await refresh.trigger("click");
   await calls.at(-1)!.fail({ kind: "folder", message: "gone" });
   expect(wrapper.get("[role=alert]").text()).toContain("gone");
-  expect(wrapper.get(".message button").text()).toBe("Choose folder...");
+  expect(wrapper.get(".message button").text()).toBe("Open Settings");
+  await wrapper.get(".message button").trigger("click");
+  expect(wrapper.get<HTMLDialogElement>("dialog").element.open).toBe(true);
+  expect(calls.map((call) => call.command)).toEqual(["list_replays", "list_replays"]);
+  await wrapper.get(".buttons button").trigger("click");
+  expect(wrapper.get<HTMLDialogElement>("dialog").element.open).toBe(false);
 
   await refresh.trigger("click");
   await calls.at(-1)!.fail({ kind: "other", message: "broken" });
   expect(wrapper.get("[role=alert]").text()).toContain("broken");
-  expect(wrapper.find(".message button").exists()).toBe(false);
+  expect(wrapper.get(".message button").text()).toBe("Retry");
 
   await refresh.trigger("click");
   await list([readable(1)]);
@@ -299,15 +372,23 @@ test("a new folder replaces a list that is still loading", async () => {
   expect(titles()).toHaveLength(1);
 });
 
-test("choosing no folder changes nothing", async () => {
+test("canceling the native picker keeps the search, filters and selection", async () => {
   const { wrapper, calls, choose, list, titles } = start();
   await list([readable(1)]);
   await wrapper.get("input").setValue("sovereign");
+  await wrapper.get(".filter").trigger("click");
+  await wrapper.get("dialog select").setValue("Online");
+  await wrapper.get("dialog:last-child .primary").trigger("click");
+  await wrapper.get(".replay").trigger("click");
+  await wrapper.get(".settings").trigger("click");
   await choose.trigger("click");
   await calls.at(-1)!.answer(false);
+  await wrapper.get(".buttons button").trigger("click");
   expect(calls).toHaveLength(2);
   expect(titles()).toHaveLength(1);
   expect(wrapper.get("input").element.value).toBe("sovereign");
+  expect(wrapper.get(".chips").text()).toContain("Online");
+  expect(wrapper.get("aside").text()).toContain("1.replay");
 });
 
 test("a new folder starts without the old list and search", async () => {
@@ -316,10 +397,10 @@ test("a new folder starts without the old list and search", async () => {
   const button = wrapper.get<HTMLElement>(".message button");
   button.element.focus();
   await button.trigger("click");
+  await choose.trigger("click");
   await calls.at(-1)!.answer(true);
   expect(wrapper.find(".message").exists()).toBe(false);
-  // The focused button is gone, so the other one has the focus.
-  expect(document.activeElement).toBe(choose.element);
+  expect(document.activeElement).toBe(wrapper.get(".settings").element);
 });
 
 // The app can finish the old list just before the new call, and it arrives late.
@@ -338,7 +419,7 @@ test.each(["before", "after"])("an old list that arrives %s the new one is ignor
   await list();
   if (when === "after") await old();
   expect(status()).toBe("1 replay in new");
-  await wrapper.get("li button").trigger("click");
+  await wrapper.get("li button").trigger("keydown", { key: "Enter" });
   expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/3.replay" }]]);
 });
 
@@ -381,8 +462,31 @@ test("the focus stays on the same replay when a refresh finds a new one", async 
   expect(titles()).toHaveLength(4);
   const rows = wrapper.findAll("li button");
   expect(document.activeElement).toBe(rows[1]!.element);
-  await rows[1]!.trigger("click");
+  await rows[1]!.trigger("keydown", { key: "Enter" });
   expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/old.replay" }]]);
+});
+
+test("vertical arrows stay in the same column and stop at the first and last grid rows", async () => {
+  const { wrapper, list } = start();
+  await list(Array.from({ length: 6 }, (_, i) => readable(i + 1)));
+  const cards = wrapper.findAll<HTMLElement>(".replay");
+  // The test DOM has no layout. Model two rows of three cards.
+  cards.forEach(({ element }, i) => {
+    const top = Math.floor(i / 3) * 150 + (i % 3) * 0.5;
+    element.getBoundingClientRect = () => new DOMRect((i % 3) * 240, top, 230, 140);
+  });
+  const top = cards[1]!;
+  const bottom = cards[4]!;
+  top.element.focus();
+  await top.trigger("keydown", { key: "ArrowUp" });
+  expect(document.activeElement).toBe(top.element);
+  await top.trigger("keydown", { key: "ArrowDown" });
+  expect(document.activeElement).toBe(bottom.element);
+  await bottom.trigger("keydown", { key: "ArrowDown" });
+  expect(document.activeElement).toBe(bottom.element);
+  await bottom.trigger("keydown", { key: "ArrowUp" });
+  expect(document.activeElement).toBe(top.element);
+  expect(wrapper.find("aside").exists()).toBe(false);
 });
 
 test("Tab reaches one row, and the arrow keys the others", async () => {
@@ -407,8 +511,9 @@ test("Tab reaches one row, and the arrow keys the others", async () => {
   expect(await press("ArrowUp")).toEqual([0, true]);
   expect(await press("End")).toEqual([2, true]);
   expect(await press("ArrowUp")).toEqual([1, true]);
-  // The browser keeps all others, such as those that press the button.
-  for (const key of ["Enter", " ", "Tab", "PageDown", "a"]) {
+  expect(await press("Enter")).toEqual([1, true]);
+  expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/2.replay" }]]);
+  for (const key of [" ", "Tab", "PageDown", "a"]) {
     expect(await press(key)).toEqual([1, false]);
   }
   expect(await press("ArrowDown", { metaKey: true })).toEqual([1, false]);
@@ -416,4 +521,25 @@ test("Tab reaches one row, and the arrow keys the others", async () => {
   // There is always one row for Tab, also when the last one is not found.
   await wrapper.get("input").setValue("sovereign");
   expect(stops()).toEqual(["0", "-1"]);
+});
+
+test("filtering out the middle games keeps one session and a shared selection in Table", async () => {
+  const { wrapper, list } = start();
+  await list(["11-00", "11-15", "11-30", "11-45", "12-10", "13-10"].map((time, i) =>
+    readable(i + 1, {
+      date: `2026-12-20:${time}`,
+      players: [0, 4].includes(i) ? [{ name: "Nova", team: 0 }] : [],
+    }),
+  ));
+  expect(wrapper.findAll(".session")).toHaveLength(2);
+  await wrapper.get("input").setValue("Nova");
+  expect(wrapper.findAll(".session")).toHaveLength(1);
+  expect(wrapper.findAll(".replay")).toHaveLength(2);
+  await wrapper.get(".replay").trigger("click");
+  await wrapper.get(".switch button:last-child").trigger("click");
+  expect(wrapper.findAll(".table .replay")).toHaveLength(2);
+  expect(wrapper.get("aside").text()).toContain("5.replay");
+  await wrapper.get(".toolbar select").setValue("true");
+  expect(wrapper.findAll(".replay")[1]!.attributes("aria-current")).toBe("true");
+  expect(wrapper.emitted("open")).toBeUndefined();
 });
