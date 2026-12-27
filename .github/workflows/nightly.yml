@@ -59,6 +59,8 @@ jobs:
     needs: check
     if: needs.check.outputs.build == 'true'
     uses: ./.github/workflows/ci.yml
+    with:
+      nightly: true
 
   publish:
     name: Publish
@@ -109,6 +111,8 @@ jobs:
           An automatic build of [\`$short\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA) on \`main\`, made on $(date -u '+%Y-%m-%d'). It bundles \`rocket\` from rocket-cli [\`${rocket:0:7}\`]($GITHUB_SERVER_URL/sbauer/rocket-cli/commit/$rocket).
 
           This is a test build, not a release, and it changes each night that \`main\` changes. The installers are not signed by a registered developer, so Windows and macOS warn about them. The [README]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY#try-a-test-build) explains how to install them, and how to check \`SHA256SUMS\`. The checksums come from the same place as the files, so they don't tell you who built them.
+
+          The app is called Rocket Skybox Nightly. It installs next to the release and keeps its own settings and data. Nightlies from before this change were called Rocket Skybox. If you have one, you can remove it. Choose your replay folder again if the new app doesn't find it.
 
           Built by [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
           EOF

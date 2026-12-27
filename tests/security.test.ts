@@ -2,6 +2,7 @@
 import { expect, test } from "vitest";
 import capability from "../src-tauri/capabilities/main.json";
 import config from "../src-tauri/tauri.conf.json";
+import nightly from "../src-tauri/tauri.nightly.conf.json";
 
 const { security } = config.app;
 
@@ -40,4 +41,11 @@ test("the window has only the permissions the app uses", () => {
     "allow-choose-replay-folder",
     "allow-open-listed-replay",
   ]);
+});
+
+test("the nightly differs only in its name and the folder of its data", () => {
+  const { $schema: _, ...changes } = nightly;
+  expect(Object.keys(changes).sort()).toEqual(["identifier", "productName"]);
+  expect(nightly.identifier).not.toBe(config.identifier);
+  expect(nightly.productName).not.toBe(config.productName);
 });
