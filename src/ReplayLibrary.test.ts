@@ -440,6 +440,28 @@ test("the focus stays on the same replay when a refresh finds a new one", async 
   expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/old.replay" }]]);
 });
 
+test("vertical arrows stay in the same column and stop at the first and last grid rows", async () => {
+  const { wrapper, list } = start();
+  await list(Array.from({ length: 6 }, (_, i) => readable(i + 1)));
+  const cards = wrapper.findAll<HTMLElement>(".replay");
+  // The test DOM has no layout. Model two rows of three cards.
+  cards.forEach(({ element }, i) => {
+    element.getBoundingClientRect = () => new DOMRect((i % 3) * 240, Math.floor(i / 3) * 150, 230, 140);
+  });
+  const top = cards[1]!;
+  const bottom = cards[4]!;
+  top.element.focus();
+  await top.trigger("keydown", { key: "ArrowUp" });
+  expect(document.activeElement).toBe(top.element);
+  await top.trigger("keydown", { key: "ArrowDown" });
+  expect(document.activeElement).toBe(bottom.element);
+  await bottom.trigger("keydown", { key: "ArrowDown" });
+  expect(document.activeElement).toBe(bottom.element);
+  await bottom.trigger("keydown", { key: "ArrowUp" });
+  expect(document.activeElement).toBe(top.element);
+  expect(wrapper.find("aside").exists()).toBe(false);
+});
+
 test("Tab reaches one row, and the arrow keys the others", async () => {
   const { wrapper, list } = start({ current: "1 /d/2.replay" });
   await list([readable(1), readable(2), readable(3)]);

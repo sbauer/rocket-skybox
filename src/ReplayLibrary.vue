@@ -113,6 +113,7 @@ function moveFocus(event: KeyboardEvent) {
     moves.ArrowRight = moves.ArrowDown!;
     // A session may end with a partial row, or just one full-width card.
     if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      moves[event.key] = at;
       const direction = event.key === "ArrowUp" ? -1 : 1;
       const here = buttons[at]!.getBoundingClientRect();
       let distance = Infinity;
