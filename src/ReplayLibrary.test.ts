@@ -149,6 +149,37 @@ test("searches both rosters and shows the saver's result only when known", async
   expect(calls).toHaveLength(1);
 });
 
+test("shows Blue, Orange and unassigned players in groups, keeping unnamed slots", async () => {
+  const { wrapper, list } = start();
+  const players = [
+    { name: "Nova", team: 1 },
+    { name: "Guest", team: null },
+    { name: "Alex", team: 0 },
+    { name: null, team: 1 },
+    { name: "Mika", team: 0 },
+    { name: " ", team: 4 },
+  ];
+  await list([readable(1, { players })]);
+  expect(wrapper.findAll(".roster .hidden").map((label) => label.text())).toEqual([
+    "Blue", "Orange", "Unknown team",
+  ]);
+  expect(wrapper.get(".roster .blue").text()).toBe("Alex, Mika");
+  expect(wrapper.get(".roster .orange").text()).toBe("Nova, ?");
+  expect(wrapper.get(".roster").attributes("title")).toContain("Unknown team: Guest, ?");
+  await wrapper.get("input").setValue("?");
+  expect(wrapper.find(".replay").exists()).toBe(false);
+});
+
+test("bounds the rendered and searchable roster for a damaged replay", async () => {
+  const { wrapper, list } = start();
+  const players = Array.from({ length: 50_000 }, (_, i) => ({ name: `Pilot${i}`, team: i % 2 }));
+  await list([readable(1, { players })]);
+  expect(wrapper.findAll(".roster .blue bdi, .roster .orange bdi")).toHaveLength(32);
+  expect(wrapper.get(".roster").text()).toContain("…");
+  await wrapper.get("input").setValue("Pilot49999");
+  expect(wrapper.find(".replay").exists()).toBe(false);
+});
+
 test("an unreadable replay stays in the list and can be tried", async () => {
   const { wrapper, list } = start();
   await list([unreadable(1, "broken.replay"), readable(2)]);

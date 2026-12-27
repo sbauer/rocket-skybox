@@ -17,7 +17,7 @@ export interface Row {
   /** Date and mode, as far as they are known. */
   details: string[];
   match: string[];
-  players: string[];
+  teams: { label: string; names: string[] }[];
   score: { blue: string; orange: string } | null;
   readable: boolean;
   /**
@@ -34,6 +34,7 @@ export interface Row {
 
 /** Far more than fits in a row. Replays can contain texts of any length. */
 const MAX_LENGTH = 200;
+const MAX_PLAYERS = 32;
 
 export function toRows(replays: LibraryReplay[]): Row[] {
   const seen = new Map<string, number>();
@@ -55,7 +56,7 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
     const texts = [plain(title)];
     const others = { name: null, score: null, readable: false, clock: "", isoDay: "" };
     return {
-      key, path, file, title, details, match: [], players: [], texts, ...others,
+      key, path, file, title, details, match: [], teams: [], texts, ...others,
       teamSize: "", duration: "", playerNames: [],
     };
   }
@@ -76,13 +77,19 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
   const result = winner === null || saver === null ? "" : winner === saver ? "Saver: win" : "Saver: loss";
   const finish = replay.forfeit ? "Forfeit" : "";
   const match = [teamSize, duration && `~${duration}`, result, finish].filter(Boolean);
+  const blueTeam = { label: "Blue", names: [] as string[] };
+  const orangeTeam = { label: "Orange", names: [] as string[] };
+  const other = { label: "Unknown team", names: [] as string[] };
+  const players = replay.players.slice(0, MAX_PLAYERS);
   const playerNames: string[] = [];
-  const players = replay.players.flatMap((player) => {
+  for (const player of players) {
+    const team = player.team === 0 ? blueTeam : player.team === 1 ? orangeTeam : other;
     const name = known(player.name);
-    if (!name) return [];
-    playerNames.push(plain(name));
-    return [player.is_bot ? `${name} (bot)` : name];
-  });
+    if (name) playerNames.push(plain(name));
+    team.names.push(name && player.is_bot ? `${name} (bot)` : name ?? "?");
+  }
+  const teams = [blueTeam, orangeTeam, other].filter((team) => team.names.length > 0);
+  if (players.length < replay.players.length) teams.push({ label: "More players", names: ["…"] });
   const { blue_score: blue, orange_score: orange } = replay;
   const score =
     blue === null && orange === null
@@ -90,7 +97,7 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
       : { blue: String(blue ?? "?"), orange: String(orange ?? "?") };
   // With the long form, "December" finds a replay too.
   const days = time === null ? [day] : [day, formatLongDay(time, locale)];
-  const bot = replay.players.some((p) => p.is_bot) ? "bot" : "";
+  const bot = players.some((p) => p.is_bot) ? "bot" : "";
   const others = [title, name, mode, result, finish, bot].map((text) => plain(text ?? ""));
   const searched = {
     teamSize, duration, playerNames,
@@ -98,7 +105,7 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
     clock: plain(clock),
     isoDay: time?.toISOString().slice(0, 10) ?? "",
   };
-  return { key, path, file, title, name, details, match, players, score, readable: true, ...searched };
+  return { key, path, file, title, name, details, match, teams, score, readable: true, ...searched };
 }
 
 /** Returns null for a text without anything to show. */

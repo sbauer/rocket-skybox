@@ -188,9 +188,19 @@ function open(row: Row) {
             </template>
           </span>
           <span v-if="row.match.length" class="details">{{ row.match.join(" · ") }}</span>
-          <span v-if="row.players.length" class="details" :title="row.players.join(', ')">
-            <template v-for="(player, index) in row.players" :key="index">
-              <template v-if="index > 0">, </template><bdi>{{ player }}</bdi>
+          <span
+            v-if="row.teams.length"
+            class="details roster"
+            :title="row.teams.map(team => `${team.label}: ${team.names.join(', ')}`).join('\n')"
+          >
+            <template v-for="(team, index) in row.teams" :key="team.label">
+              <span v-if="index > 0" aria-hidden="true"> / </span>
+              <span class="hidden">{{ team.label }} </span>
+              <span :class="{ blue: team.label === 'Blue', orange: team.label === 'Orange' }">
+                <template v-for="(player, i) in team.names" :key="i">
+                  <template v-if="i > 0">, </template><bdi>{{ player }}</bdi>
+                </template>
+              </span>
             </template>
           </span>
         </button>
