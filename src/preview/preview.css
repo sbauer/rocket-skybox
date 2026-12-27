@@ -41,9 +41,21 @@ button, select, .search, .brand, .meta span, .chip, .check {
   justify-content: center;
   gap: 7px;
 }
-button, select { font-size: 13px; font-weight: 550; cursor: pointer; white-space: nowrap }
-button { min-height: 34px }
-button:hover:not(:disabled), select:hover { background: var(--hover) }
+button, select { min-height: 34px; font-size: 13px; font-weight: 550; cursor: pointer; white-space: nowrap }
+select {
+  appearance: none;
+  padding-right: 34px;
+  text-overflow: ellipsis;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 16px center, right 11px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+@media (forced-colors: active) {
+  select { appearance: auto; background-image: none; padding-right: 11px }
+}
+button:hover:not(:disabled), select:hover { background-color: var(--hover) }
 button:disabled { cursor: not-allowed; opacity: .62 }
 button.bare { padding: 5px; border: 0; background: transparent; color: var(--muted) }
 button.primary { background: #1862d6; color: white; border: 0; padding: 10px 18px }
@@ -74,13 +86,14 @@ main { min-height: 0; flex: 1; display: flex }
 .toolbar h1 { margin-right: auto; display: flex; align-items: center; gap: 9px }
 .toolbar h1 small { background: var(--hover); padding: 3px 8px; font-weight: 650; letter-spacing: 0; border-radius: 7px }
 .toolbar .star { padding: 8px }
+.toolbar select { width: 128px }
 .switch { padding: 3px; background: var(--hover); border-radius: 9px; display: flex; margin-right: 6px }
 .switch button { min-height: 29px; padding: 5px 10px; border: none; color: var(--muted); background: transparent; border-radius: 6px }
 .switch button[aria-pressed=true] { background: var(--panel); color: var(--ink); box-shadow: 0 1px 3px #081b3726 }
 .perspective, .perspective label, .leaders { display: flex; align-items: center; gap: 8px }
 .perspective { padding: 0 var(--pad) 12px; color: var(--muted); font-size: 13px }
 .perspective button, .perspective select { color: var(--ink) }
-.perspective select { max-width: 135px }
+.perspective select { width: 168px }
 .leaders { margin-left: auto }
 .leaders button { background: var(--bg); border-color: transparent }
 .leaders bdi, .records bdi { max-width: 90px; overflow: hidden; text-overflow: ellipsis }
@@ -231,7 +244,7 @@ dialog form, .options, .grid, dialog label { display: grid; gap: 13px; margin-to
 .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 0 }
 dialog label { margin: 0; gap: 5px; min-width: 0; font-weight: 550; font-size: 13px }
 dialog .check { justify-self: start }
-dialog input, dialog textarea, dialog select { width: 100%; background: var(--bg); font-weight: 450 }
+dialog input, dialog textarea, dialog select { width: 100%; background-color: var(--bg); font-weight: 450 }
 dialog input[type=checkbox] { margin-right: 4px }
 nav { width: clamp(230px, 22vw, 320px) }
 nav h3 { padding: 16px }
