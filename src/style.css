@@ -176,10 +176,12 @@ li { position: relative; min-width: 0 }
 .cards .score { grid-area: score; text-align: right; font-size: 19px; padding: 0 }
 .cards .single { grid-column: 1/-1 }
 .cards .single .replay {
-  grid-template-columns: minmax(0, 1fr) 20% 18%;
-  grid-template-areas: "map result score";
+  grid-template-columns: minmax(0, 1fr) 16% minmax(92px, 16%) 18%;
+  grid-template-areas: "map duration result score";
+  column-gap: 10px;
 }
-.cards .single :is(.duration, .date) { display: none }
+.cards .single .date { display: none }
+.cards .single .duration { text-align: left }
 @container (max-width: 768px) {
   .table .fields { grid-template-columns: 19% minmax(0, 1fr) 18% 16% 12% }
   .table .roster { display: none }

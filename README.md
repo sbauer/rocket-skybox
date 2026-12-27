@@ -20,7 +20,7 @@ The app is at an early stage. You can [try a test build](#try-a-test-build) or [
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/window-light.png">
-  <img src="docs/window.png" alt="The replay list beside a match in 3D">
+  <img src="docs/window.png" alt="The Rocket Skybox library at launch, with replay cards grouped by session">
 </picture>
 
 ## Try a test build

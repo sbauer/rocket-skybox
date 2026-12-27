@@ -2,7 +2,7 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from "vue";
 import { openListedReplay } from "./library";
 import ReplayLibrary from "./ReplayLibrary.vue";
 import Icon from "./Icon.vue";
@@ -28,6 +28,9 @@ const library = useTemplateRef("library");
 const frame = useTemplateRef("frame");
 let matches = 0;
 let mounted = true;
+
+// A native drop can start or replace a match while a modal owns keyboard focus.
+watch(view, () => library.value?.closeDialogs());
 
 // The window's own storage. The match page can't reach it.
 const LIST_HIDDEN = "list-hidden";

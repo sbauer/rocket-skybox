@@ -264,6 +264,30 @@ test("only the selected one of two replays with the same path is marked", async 
   expect(marked()).toEqual(["false", "true"]);
 });
 
+test.each([".settings", ".filter"])("dropping a replay closes %s and focuses playback", async (selector) => {
+  const { wrapper, openings } = await start();
+  await wrapper.get(selector).trigger("click");
+  expect(wrapper.find("dialog[open]").exists()).toBe(true);
+  await emit("replay-dropped");
+  await flushPromises();
+  await openings[0]!.finish("drop.replay");
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
+  expect(document.activeElement).toBe(wrapper.get("iframe").element);
+});
+
+test("a drop during playback dismisses Settings before the replacement match loads", async () => {
+  const { wrapper, openings, open } = await start();
+  await (await open()).finish("first.replay");
+  await wrapper.get(".settings").trigger("click");
+  await emit("replay-dropped");
+  await flushPromises();
+  openings[1]!.loading("second.replay");
+  await flushPromises();
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
+  await openings[1]!.finish("second.replay");
+  expect(document.activeElement).toBe(wrapper.get("iframe").element);
+});
+
 test("a dropped file opens like a picked one", async () => {
   const { wrapper, row, open, openings } = await start();
   await emit("replay-dropped");

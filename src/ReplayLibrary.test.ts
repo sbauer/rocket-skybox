@@ -218,6 +218,15 @@ test("a named replay without mode or size has no leading separator or empty summ
   expect(wrapper.findAll("aside p").every((p) => p.text())).toBe(true);
 });
 
+test("a session filtered to one replay still shows its estimated length", async () => {
+  const { wrapper, list } = start();
+  await list([readable(1, { length_seconds: 369 }), readable(2)]);
+  await wrapper.get("input").setValue("sovereign");
+  const duration = wrapper.get(".single .duration");
+  expect(duration.text()).toBe("~6:09");
+  expect(duration.isVisible()).toBe(true);
+});
+
 test("an unreadable card does not intercept a second click on the details pane", async () => {
   const { wrapper, list } = start();
   await list([unreadable(1, "broken.replay")]);

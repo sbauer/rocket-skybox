@@ -89,7 +89,12 @@ function restoreFocus() {
   (row ?? input.value)?.focus();
   row?.scrollIntoView({ block: "nearest" });
 }
-defineExpose({ restoreFocus });
+
+function closeDialogs() {
+  settings.value?.close();
+  filters.value?.close();
+}
+defineExpose({ restoreFocus, closeDialogs });
 
 function moveFocus(event: KeyboardEvent) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -373,7 +378,10 @@ function followClick(event: MouseEvent) {
         <h3>{{ team.label }}</h3>
         <p v-for="(name, i) in team.names" :key="i"><bdi>{{ name }}</bdi></p>
       </section>
-      <p><bdi>{{ details.file }}</bdi></p>
+      <section>
+        <h3>File</h3>
+        <p><bdi>{{ details.file }}</bdi></p>
+      </section>
     </aside>
     <slot />
   </div>
