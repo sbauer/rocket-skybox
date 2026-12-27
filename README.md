@@ -25,7 +25,7 @@ Sign in to GitHub, open a successful [CI run](https://github.com/sbauer/rocket-s
 
 | System | Artifact | How to install |
 | --- | --- | --- |
-| Windows (x64) | `rocket-skybox-windows-x64-installer` | Run the `-setup.exe` file. The download is about 300 MB because it includes the offline WebView2 installer. |
+| Windows (x64) | `rocket-skybox-windows-x64-installer` | Run the `-setup.exe` file. If WebView2 is missing, setup needs an internet connection to download and install it. |
 | macOS (Apple silicon) | `rocket-skybox-macos-arm64-installer` | Open the `.dmg`, drag Rocket Skybox to Applications and eject the disk image. |
 | Linux (x64) | `rocket-skybox-linux-x64` | In the unzipped folder, run `chmod +x *.AppImage`. Move the `.AppImage` to a folder of your choice and open it. |
 
@@ -39,7 +39,7 @@ Each of these artifacts includes `SHA256SUMS`. To check for a damaged file, open
 
 The checksum comes from the same download. It doesn't tell you who built the app.
 
-If you already have WebView2 on Windows, you can download `rocket-skybox-windows-x64` (about 9 MB) instead. Keep both programs in the same folder. On macOS, `rocket-skybox-macos-arm64` contains the app in a `.tar.gz` file.
+Rocket Skybox works offline after installation. For a portable Windows build, `rocket-skybox-windows-x64` requires WebView2 to be installed already. Keep both programs in the same folder. On macOS, `rocket-skybox-macos-arm64` contains the app in a `.tar.gz` file.
 
 ### First start
 
