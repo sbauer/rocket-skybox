@@ -523,6 +523,28 @@ test("Tab reaches one row, and the arrow keys the others", async () => {
   expect(stops()).toEqual(["0", "-1"]);
 });
 
+test("reused sessions update selection and keyboard focus independently across groups", async () => {
+  const { wrapper, list, refresh } = start();
+  const matches = (name: string | null) => ["13-00", "12-00", "11-00"].map((time, i) =>
+    readable(i + 1, { date: `2026-12-20:${time}`, name }),
+  );
+  await list(matches(null));
+  const rows = wrapper.findAll<HTMLButtonElement>(".replay");
+  const current = () => wrapper.findAll('.replay[aria-current="true"]').map((row) => row.attributes("title"));
+  const stops = () => wrapper.findAll('.replay[tabindex="0"]').map((row) => row.attributes("title"));
+
+  await rows[0]!.trigger("click");
+  rows[1]!.element.focus();
+  await rows[2]!.trigger("click");
+  expect(current()).toEqual(["3.replay"]);
+  expect(stops()).toEqual(["2.replay"]);
+
+  await refresh.trigger("click");
+  await list(matches("Updated"));
+  expect(current()).toEqual(["Updated\n3.replay"]);
+  expect(stops()).toEqual(["Updated\n2.replay"]);
+});
+
 test("filtering out the middle games keeps one session and a shared selection in Table", async () => {
   const { wrapper, list } = start();
   await list(["11-00", "11-15", "11-30", "11-45", "12-10", "13-10"].map((time, i) =>
