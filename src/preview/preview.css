@@ -116,7 +116,8 @@ main { min-height: 0; flex: 1; display: flex }
 .row { border-bottom: 1px solid var(--line); background: var(--panel); scroll-margin-top: 38px }
 .row:hover { background: var(--bg) }
 .row.current { background: var(--active); box-shadow: inset 3px 0 var(--accent) }
-.row .fields, .row .fields:hover:not(:disabled) { border: none; border-radius: 0; background: none; height: 62px; font-size: 14px; font-weight: 450 }
+.row .fields { border: none; border-radius: 0; background: none; height: 62px; font-size: 14px; font-weight: 450 }
+.row .fields:hover { background: none }
 .row .star { justify-self: center; width: 32px }
 .date strong { font-size: 13px; font-weight: 520 }
 .row .map strong { margin-bottom: 2px }
