@@ -36,7 +36,6 @@ export function playersIn(rows: Row[]): ViewerOption[] {
       ? row.players.filter(
           (player) =>
             !player.bot &&
-            player.id !== null &&
             player.name === row.savedBy &&
             (row.savedByTeam === null || player.team === row.savedByTeam),
         )
@@ -58,7 +57,13 @@ export function playersIn(rows: Row[]): ViewerOption[] {
   }
   const ranked = [...byId.entries()]
     .map(([id, info]) => ({ id, ...info }))
-    .sort((a, b) => b.saves - a.saves || b.games - a.games || a.name.localeCompare(b.name));
+    .sort(
+      (a, b) =>
+        b.saves - a.saves ||
+        b.games - a.games ||
+        a.name.localeCompare(b.name) ||
+        a.id.localeCompare(b.id),
+    );
   const counts = new Map<string, number>();
   for (const item of ranked) counts.set(item.name, (counts.get(item.name) ?? 0) + 1);
   const seenNames = new Map<string, number>();
@@ -98,12 +103,16 @@ export function perspective(row: Row, viewer: string): MatchPerspective {
 }
 
 /** Session win/loss tally for the chosen perspective, or empty when none are decided. */
-export function sessionSummary(group: Row[], viewer: string): string {
+export function sessionSummary(
+  group: Row[],
+  viewer: string,
+  views?: ReadonlyMap<string, MatchPerspective>,
+): string {
   if (!viewer) return "";
   let wins = 0;
   let losses = 0;
   for (const row of group) {
-    const { outcome } = perspective(row, viewer);
+    const { outcome } = views?.get(row.key) ?? perspective(row, viewer);
     if (outcome === "win") wins += 1;
     else if (outcome === "loss") losses += 1;
   }

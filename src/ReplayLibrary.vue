@@ -62,7 +62,12 @@ const modes = computed(() => new Set(rows.value.map((row) => row.details[1]).fil
 const sizes = computed(() => new Set(rows.value.map((row) => row.teamSize).filter(Boolean)));
 const active = computed(() => [mode.value, size.value, result.value].filter(Boolean));
 const found = computed(() =>
-  search(rows.value, query.value, undefined, (row) => rowView(row).label).filter((row) => {
+  search(
+    rows.value,
+    query.value,
+    undefined,
+    (row) => rowView(row).label || (row.readable ? "Unknown" : ""),
+  ).filter((row) => {
     if (mode.value && row.details[1] !== mode.value) return false;
     if (size.value && row.teamSize !== size.value) return false;
     if (!result.value) return true;
@@ -76,7 +81,10 @@ const cards = computed(() => layout.value === "Sessions" && !playing);
 const visible = computed(() => {
   const matches = new Set(found.value);
   const filtered = groups.value
-    .map((full) => ({ full, rows: full.filter((row) => matches.has(row)) }))
+    .map((full) => ({
+      rows: full.filter((row) => matches.has(row)),
+      record: sessionSummary(full, viewer.value, views.value),
+    }))
     .filter(({ rows }) => rows.length);
   if (oldest.value) {
     const undated = filtered.at(-1)?.rows[0]?.played === null ? filtered.pop() : undefined;
@@ -360,7 +368,7 @@ function followClick(event: MouseEvent) {
           <li v-if="cards" class="session" role="presentation">
             <h2>{{ sessionLabel(group.rows) }}</h2>
             <span class="tally">
-              <strong v-if="sessionSummary(group.full, viewer)" class="record">{{ sessionSummary(group.full, viewer) }}</strong>
+              <strong v-if="group.record" class="record">{{ group.record }}</strong>
               <small>{{ group.rows.length }} {{ group.rows.length === 1 ? "replay" : "replays" }}</small>
             </span>
           </li>
@@ -449,7 +457,7 @@ function followClick(event: MouseEvent) {
       <section v-for="team in details.teams" :key="team.label">
         <h3>{{ team.label }}</h3>
         <p v-for="(player, i) in team.players" :key="i">
-          <bdi>{{ player.label }}</bdi>{{ player.id === viewer && detailsView?.side === team.team ? " · You" : "" }}
+          <bdi>{{ player.label }}</bdi>{{ team.team !== null && player.id === viewer && detailsView?.side === team.team ? " · You" : "" }}
         </p>
       </section>
       <p v-if="details.savedBy" class="saved-by">Saved by <bdi>{{ details.savedBy }}</bdi></p>

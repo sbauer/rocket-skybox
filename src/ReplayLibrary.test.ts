@@ -357,6 +357,24 @@ test("session record reflects the whole session even when search or Result filte
   expect(wrapper.get(".session .record").text()).toBe("2W · 1L");
 });
 
+test("unknown-team viewer is not tagged You in details and Unknown outcomes are searchable", async () => {
+  const { wrapper, list } = start();
+  const skyUnknown = { id: "a:sky", name: "Sky", team: null, is_bot: false };
+  const skyBlue = { id: "a:sky", name: "Sky", team: 0, is_bot: false };
+  await list([
+    readable(1, { date: "2026-12-26 21-48-00", winner: 0, players: [skyUnknown] }),
+    readable(2, { date: "2026-12-26 21-35-00", winner: 0, players: [skyBlue] }),
+  ]);
+  await wrapper.get('[aria-label="Viewing as"]').setValue("a:sky");
+  await wrapper.findAll(".replay")[0]!.trigger("click");
+  expect(wrapper.get("aside").text()).toContain("Unknown team");
+  expect(wrapper.get("aside").text()).not.toContain("· You");
+
+  await wrapper.get("input").setValue("unknown");
+  expect(wrapper.findAll(".replay")).toHaveLength(1);
+  expect(wrapper.get(".replay .result").text()).toBe("Unknown");
+});
+
 test("shows Blue, Orange and unassigned players in groups, keeping unnamed slots", async () => {
   const { wrapper, list } = start();
   const players = [

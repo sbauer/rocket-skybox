@@ -73,6 +73,35 @@ test("playersIn ranks frequent non-bot savers first and disambiguates shared nam
   ]);
 });
 
+test("playersIn keeps saver matching ambiguous with ID-less namesakes and orders ties deterministically", () => {
+  const alexA = player({ id: "a:001", name: "Alex", team: 0 });
+  const alexB = player({ id: "a:002", name: "Alex", team: 0 });
+  const alexIdless = player({ id: null, name: "Alex", team: 0 });
+
+  // Ambiguous saved_by between an ID-bearing and ID-less teammate awards no save.
+  const ambiguous = playersIn([
+    row({ saved_by: "Alex", saved_by_team: 0, players: [alexA, alexIdless] }),
+  ]);
+  expect(ambiguous).toMatchObject([{ id: "a:001", saves: 0, games: 1 }]);
+
+  // Tied name/saves/games disambiguate identically regardless of replay list order.
+  const firstOrder = playersIn([
+    row({ path: "/d/1.replay", players: [alexB] }),
+    row({ path: "/d/2.replay", players: [alexA] }),
+  ]);
+  const reversedOrder = playersIn([
+    row({ path: "/d/2.replay", players: [alexA] }),
+    row({ path: "/d/1.replay", players: [alexB] }),
+  ]);
+  expect(firstOrder.map((option) => [option.id, option.label])).toEqual([
+    ["a:001", "Alex (1)"],
+    ["a:002", "Alex (2)"],
+  ]);
+  expect(reversedOrder.map((option) => [option.id, option.label])).toEqual(
+    firstOrder.map((option) => [option.id, option.label]),
+  );
+});
+
 test("perspective derives Blue and Orange outcomes without trusting roster order or saver", () => {
   const skyBlue = player({ id: "a:sky", name: "Sky", team: 0 });
   const novaOrange = player({ id: "a:nova", name: "Nova", team: 1 });
