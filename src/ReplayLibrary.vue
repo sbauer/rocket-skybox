@@ -133,7 +133,7 @@ function open(row: Row) {
         v-model="query"
         type="search"
         placeholder="Search"
-        aria-label="Search by name, map, date or mode"
+        aria-label="Search by replay, player, map, date, mode, size, length or saver result"
         autocomplete="off"
         spellcheck="false"
       />
@@ -185,6 +185,22 @@ function open(row: Row) {
           <span class="details">
             <template v-for="(detail, index) in row.details" :key="index">
               <template v-if="index > 0"> · </template><bdi>{{ detail }}</bdi>
+            </template>
+          </span>
+          <span v-if="row.match.length" class="details">{{ row.match.join(" · ") }}</span>
+          <span
+            v-if="row.teams.length"
+            class="details roster"
+            :title="row.teams.map(team => `${team.label}: ${team.names.join(', ')}`).join('\n')"
+          >
+            <template v-for="(team, index) in row.teams" :key="team.label">
+              <span v-if="index > 0" aria-hidden="true"> / </span>
+              <span class="hidden">{{ team.label }} </span>
+              <span :class="{ blue: team.label === 'Blue', orange: team.label === 'Orange' }">
+                <template v-for="(player, i) in team.names" :key="i">
+                  <template v-if="i > 0">, </template><bdi>{{ player }}</bdi>
+                </template>
+              </span>
             </template>
           </span>
         </button>

@@ -1,9 +1,11 @@
 import { expect, test, vi } from "vitest";
 import type { LibraryReplay, ReadableReplay } from "./library";
 import { parseDate, search, toRow, toRows } from "./replays";
+import { unknownMatch } from "../tests/library";
 
 function replay(fields: Partial<ReadableReplay> = {}): LibraryReplay {
   return {
+    ...unknownMatch,
     position: 1,
     path: "/d/a.replay",
     file: "a.replay",
@@ -80,6 +82,7 @@ const rows = [
   row({ position: 3, map: "New_Arena_P", date: "2015-09-28:20-01" }),
   toRow({
     ...replay(),
+    ...unknownMatch,
     position: 4,
     file: "Broken.replay",
     status: "unreadable",
@@ -127,6 +130,32 @@ test.each([
   ["(", [2]],
 ])("searching for %j finds %j", (query, expected) => {
   expect(search(rows, query, "en-GB").map((found) => rows.indexOf(found) + 1)).toEqual(expected);
+});
+
+test("match size, length and digits in player names are not days of the month", () => {
+  const match = row({
+    date: "2026-12-05 20-58-20",
+    team_size: 2,
+    length_seconds: 372,
+    players: ["Nova20", "Mika 77", "42", "18 Comet", "★★"].map((name) => ({
+      name, team: null, score: null, goals: null, assists: null, saves: null, shots: null, is_bot: false,
+    })),
+  });
+  for (const query of ["dec 2", "dec 12", "dec 6", "dec 20", "dec 42", "dec 77", "77", "12", "0:12"]) {
+    expect(search([match], query, "en-GB"), query).toEqual([]);
+  }
+  for (const query of ["2v2 dec 5", "2v", "6:12", "6:1", "~6:12", "nova20", "mika 7", "mika 77", "18 comet", "42", "★★"]) {
+    expect(search([match], query, "en-GB"), query).toEqual([match]);
+  }
+});
+
+test("a duration beside a full date is not mistaken for the time of day", () => {
+  const wanted = row({ length_seconds: 729 });
+  const clock = row({ date: "2026-12-20 12-09-00", length_seconds: 300 });
+  const otherDay = row({ date: "2026-12-21 21-14-00", length_seconds: 729 });
+  for (const query of ["20 Dec 2026 ~12:09", "~12:0 20 Dec 2026", "20 Dec 2026 21:14 ~12:09"]) {
+    expect(search([clock, wanted, otherDay], query, "en-GB"), query).toEqual([wanted]);
+  }
 });
 
 // These write the time as 20.58, 20:58 and 20 h 58.

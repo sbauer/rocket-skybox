@@ -16,20 +16,25 @@ export interface Row {
   name: string | null;
   /** Date and mode, as far as they are known. */
   details: string[];
+  match: string[];
+  teams: { label: string; names: string[] }[];
   score: { blue: string; orange: string } | null;
   readable: boolean;
   /**
    * What the search looks at, in the form that `plain` makes: one text with the short form
-   * of the day and one with the long form. The clock time and the day as `2026-12-20` are
-   * apart. So a number in one of them isn't taken for another.
+   * of the day and one with the long form. Keep other numbers apart from the day.
    */
   texts: string[];
   clock: string;
   isoDay: string;
+  teamSize: string;
+  duration: string;
+  playerNames: string[];
 }
 
 /** Far more than fits in a row. Replays can contain texts of any length. */
 const MAX_LENGTH = 200;
+const MAX_PLAYERS = 32;
 
 export function toRows(replays: LibraryReplay[]): Row[] {
   const seen = new Map<string, number>();
@@ -50,7 +55,10 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
     const details = ["Can't be read"];
     const texts = [plain(title)];
     const others = { name: null, score: null, readable: false, clock: "", isoDay: "" };
-    return { key, path, file, title, details, texts, ...others };
+    return {
+      key, path, file, title, details, match: [], teams: [], texts, ...others,
+      teamSize: "", duration: "", playerNames: [],
+    };
   }
   const map = known(replay.map);
   const title = map === null ? "Unknown map" : mapName(map);
@@ -63,6 +71,25 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
   // Formatted at once, some web views put an "at" between them.
   const shownDate = clock === "" ? day : `${day}, ${clock}`;
   const details = mode === null ? [shownDate] : [shownDate, mode];
+  const { team_size: size, length_seconds: seconds, winner, saved_by_team: saver } = replay;
+  const teamSize = size !== null && size > 0 ? `${size}v${size}` : "";
+  const duration = seconds === null ? "" : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  const result = winner === null || saver === null ? "" : winner === saver ? "Saver: win" : "Saver: loss";
+  const finish = replay.forfeit ? "Forfeit" : "";
+  const match = [teamSize, duration && `~${duration}`, result, finish].filter(Boolean);
+  const blueTeam = { label: "Blue", names: [] as string[] };
+  const orangeTeam = { label: "Orange", names: [] as string[] };
+  const other = { label: "Unknown team", names: [] as string[] };
+  const players = replay.players.slice(0, MAX_PLAYERS);
+  const playerNames: string[] = [];
+  for (const player of players) {
+    const team = player.team === 0 ? blueTeam : player.team === 1 ? orangeTeam : other;
+    const name = known(player.name);
+    if (name) playerNames.push(plain(name));
+    team.names.push(name && player.is_bot ? `${name} (bot)` : name ?? "?");
+  }
+  const teams = [blueTeam, orangeTeam, other].filter((team) => team.names.length > 0);
+  if (players.length < replay.players.length) teams.push({ label: "More players", names: ["…"] });
   const { blue_score: blue, orange_score: orange } = replay;
   const score =
     blue === null && orange === null
@@ -70,13 +97,15 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
       : { blue: String(blue ?? "?"), orange: String(orange ?? "?") };
   // With the long form, "December" finds a replay too.
   const days = time === null ? [day] : [day, formatLongDay(time, locale)];
-  const others = [title, name, mode].map((text) => plain(text ?? ""));
+  const bot = players.some((p) => p.is_bot) ? "bot" : "";
+  const others = [title, name, mode, result, finish, bot].map((text) => plain(text ?? ""));
   const searched = {
+    teamSize, duration, playerNames,
     texts: days.map((day) => [...others, plain(day)].join("\n")),
     clock: plain(clock),
     isoDay: time?.toISOString().slice(0, 10) ?? "",
   };
-  return { key, path, file, title, name, details, score, readable: true, ...searched };
+  return { key, path, file, title, name, details, match, teams, score, readable: true, ...searched };
 }
 
 /** Returns null for a text without anything to show. */
@@ -160,7 +189,12 @@ function asciiDigit(digit: string): string {
  */
 export function search(rows: Row[], query: string, locale?: string): Row[] {
   const tests: Test[] = [];
-  let rest = plain(query);
+  const normalized = plain(query).trim();
+  // A displayed length such as ~12:09 is never the replay's clock time.
+  let rest = normalized.replace(/(^|[\s,])~(\d+:\d*)(?=$|[\s,])/g, (_, _separator, duration: string) => {
+    tests.push((_text, row) => row.duration.startsWith(duration));
+    return " ";
+  });
   // Every day and time has a digit, so other searches don't need the lists of them.
   const hasDigit = /\d/.test(rest);
   const years = new Set(rows.map((row) => row.isoDay.slice(0, 4)).filter(Boolean));
@@ -180,7 +214,12 @@ export function search(rows: Row[], query: string, locale?: string): Row[] {
     tests.push((text, row) => row.clock === clock || (inText && contains(text, clock)));
     rest = rest.replace(whole(clock), "$1 ");
   }
-  tests.push(...rest.split(/[\s,]+/).filter(Boolean).map(wordTest));
+  const words = rest.split(/[\s,]+/).filter(Boolean);
+  for (const [index, word] of words.entries()) {
+    const general = wordTest(word);
+    const match = matchTest(word, words[index - 1], words[index + 1], word === normalized);
+    tests.push((text, row) => general(text, row) || match(row));
+  }
   return rows.filter((row) => row.texts.some((text) => tests.every((test) => test(text, row))));
 }
 
@@ -217,6 +256,25 @@ function contains(text: string, phrase: string): boolean {
 /** Finds this phrase, but not as a part of longer numbers, as 8:58 in 18:58. */
 function whole(phrase: string): RegExp {
   return new RegExp(`(^|\\D)${literal(phrase)}(?!\\d)`, "u");
+}
+
+/** A bare number isn't a size, a duration or part of a name unless the query names that player. */
+function matchTest(word: string, before = "", after = "", alone: boolean): (row: Row) => boolean {
+  if (/^\d+$/.test(word)) {
+    if (alone) return (row) => row.playerNames.includes(word);
+    const prefix = /\p{L}/u.test(before) ? `${before} ${word}` : "";
+    const suffix = /\p{L}/u.test(after) ? whole(`${word} ${after}`) : null;
+    return (row) => row.playerNames.some((name) =>
+      (prefix !== "" && name.includes(prefix)) || suffix?.test(name),
+    );
+  }
+  const size = /^\d+v\d*$/.test(word);
+  const duration = /^\d+:\d*$/.test(word);
+  const player = !/\d/.test(word) || /\p{L}/u.test(word);
+  return (row) =>
+    (size && row.teamSize.startsWith(word)) ||
+    (duration && row.duration.startsWith(word)) ||
+    (player && row.playerNames.some((name) => name.includes(word)));
 }
 
 /** Looks at one of the texts of a row, and at its clock time and ISO day. */

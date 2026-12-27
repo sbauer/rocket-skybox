@@ -6,7 +6,9 @@
 
 A desktop app to watch Rocket League replays in 2D and 3D.
 
-The app lists the replays in the game's replay folder, newest first. If it doesn't find the folder, or you keep your replays elsewhere, pick it with **Choose folder...**. The app remembers it. Search by map, date, mode or the name you gave a replay, and select **Refresh** after saving a new one.
+The app lists the replays in the game's replay folder, newest first. If it doesn't find the folder, or you keep your replays elsewhere, pick it with **Choose folder...**. The app remembers it. Select **Refresh** after saving a new replay.
+
+Search by map, date, mode, replay name or player. When recorded, the list also shows team size, estimated length, forfeits and the result for the player who saved the replay, not necessarily you. Try `2v2 win` or `forfeit` to narrow the list.
 
 Select a replay to watch it, or open any other `.replay` file with **Open replay...** or by dragging it onto the window. The match starts right away. Press `V` or the **3D** button to switch between 2D and 3D, the space bar to pause, and the arrow keys to go back or forward 5 seconds. Hold the pointer over a control to see its key.
 
