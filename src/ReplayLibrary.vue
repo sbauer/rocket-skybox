@@ -2,6 +2,16 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from "vue";
 import Icon from "./Icon.vue";
 import { chooseReplayFolder, listReplays, type Library } from "./library";
+import {
+  loadViewer,
+  perspective,
+  playersIn,
+  SAVER_VIEWER,
+  saveViewer,
+  sessionSummary,
+  type MatchPerspective,
+  type ResultFilter,
+} from "./perspective";
 import { explain, type Problem } from "./problems";
 import { search, sessions, toRows, type Row } from "./replays";
 
@@ -21,7 +31,10 @@ const choosing = ref(false);
 const query = ref("");
 const mode = ref("");
 const size = ref("");
-const result = ref("");
+const result = ref<ResultFilter>("");
+const initialViewer = loadViewer();
+const viewer = ref(initialViewer.id);
+const viewerLabel = ref(initialViewer.label);
 const layout = ref("Sessions");
 const oldest = ref(false);
 const selected = ref<string | null>(null);
@@ -34,14 +47,31 @@ const list = useTemplateRef("list");
 
 const rows = computed(() => toRows(library.value?.replays ?? []));
 const groups = computed(() => sessions(rows.value));
+const viewers = computed(() => playersIn(rows.value));
+const missingViewer = computed(() => {
+  if (!viewer.value || viewer.value === SAVER_VIEWER) return "";
+  if (viewers.value.some((player) => player.id === viewer.value)) return "";
+  return viewerLabel.value || "Saved player";
+});
+const views = computed(() => {
+  const map = new Map<string, MatchPerspective>();
+  for (const row of rows.value) map.set(row.key, perspective(row, viewer.value));
+  return map;
+});
 const modes = computed(() => new Set(rows.value.map((row) => row.details[1]).filter(Boolean)));
 const sizes = computed(() => new Set(rows.value.map((row) => row.teamSize).filter(Boolean)));
 const active = computed(() => [mode.value, size.value, result.value].filter(Boolean));
-const found = computed(() => search(rows.value, query.value).filter((row) =>
-  (!mode.value || row.details[1] === mode.value) &&
-  (!size.value || row.teamSize === size.value) &&
-  (!result.value || row.result === result.value),
-));
+const found = computed(() =>
+  search(rows.value, query.value, undefined, (row) => rowView(row).label).filter((row) => {
+    if (mode.value && row.details[1] !== mode.value) return false;
+    if (size.value && row.teamSize !== size.value) return false;
+    if (!result.value) return true;
+    const { outcome } = rowView(row);
+    if (result.value === "Win") return outcome === "win";
+    if (result.value === "Loss") return outcome === "loss";
+    return row.readable && outcome === null;
+  }),
+);
 const cards = computed(() => layout.value === "Sessions" && !playing);
 const visible = computed(() => {
   const matches = new Set(found.value);
@@ -56,7 +86,32 @@ const visible = computed(() => {
 });
 const ordered = computed(() => visible.value.flat());
 const details = computed(() => found.value.find((row) => row.key === selected.value));
+const detailsView = computed(() => (details.value ? rowView(details.value) : null));
+const sideTag = computed(() =>
+  !viewer.value ? "" : viewer.value === SAVER_VIEWER ? " · Saver" : " · You",
+);
 const marked = computed(() => playing ? current : details.value?.key);
+
+function rowView(row: Row): MatchPerspective {
+  return views.value.get(row.key) ?? { side: null, outcome: null, label: "" };
+}
+
+function matchSummary(row: Row): string[] {
+  const { label } = rowView(row);
+  return [
+    row.teamSize,
+    row.duration && `~${row.duration}`,
+    label,
+    row.forfeit ? "Forfeit" : "",
+  ].filter(Boolean);
+}
+
+watch([viewer, viewers], () => {
+  const currentOption = viewers.value.find((player) => player.id === viewer.value);
+  if (currentOption) viewerLabel.value = currentOption.label;
+  else if (!viewer.value || viewer.value === SAVER_VIEWER) viewerLabel.value = "";
+  saveViewer(viewer.value, viewerLabel.value);
+});
 const folder = computed(() => {
   const path = library.value?.directory ?? "";
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
@@ -76,7 +131,8 @@ function sessionLabel(group: Row[]) {
 }
 
 function clear() {
-  query.value = mode.value = size.value = result.value = "";
+  query.value = mode.value = size.value = "";
+  result.value = "";
 }
 
 const tabStop = computed(() => {
@@ -246,7 +302,7 @@ function followClick(event: MouseEvent) {
     <label v-show="!hidden" class="search">
       <Icon name="search" />
       <input ref="input" v-model="query" type="search" placeholder="Search maps, players, replays…"
-        aria-label="Search by replay, player, map, date, mode, size, length or saver result"
+        aria-label="Search by replay, player, map, date, mode, size, length or result"
         autocomplete="off" spellcheck="false" />
       <kbd>/</kbd>
     </label>
@@ -275,10 +331,22 @@ function followClick(event: MouseEvent) {
         </template>
         <button class="refresh" tabindex="0" :aria-disabled="loading" @click="refresh">Refresh</button>
       </div>
+      <div v-if="rows.length && !playing" class="perspective">
+        <label>Viewing as
+          <select v-model="viewer" aria-label="Viewing as">
+            <option value="">No player</option>
+            <option value="saver">Replay saver</option>
+            <option v-if="missingViewer" :value="viewer">{{ missingViewer }} (not in folder)</option>
+            <option v-for="player in viewers" :key="player.id" :value="player.id">{{ player.label }}</option>
+          </select>
+        </label>
+        <span v-if="!viewer" class="hint">Choose a player to see your results.</span>
+        <span v-else-if="viewer === SAVER_VIEWER" class="hint">Showing the result for who saved each replay.</span>
+      </div>
       <div v-if="active.length || query" class="chips">
         <button v-if="mode" tabindex="0" @click="mode = ''"><bdi>{{ mode }}</bdi><Icon name="close" /></button>
         <button v-if="size" tabindex="0" @click="size = ''">{{ size }}<Icon name="close" /></button>
-        <button v-if="result" tabindex="0" @click="result = ''">{{ result }}<Icon name="close" /></button>
+        <button v-if="result" tabindex="0" @click="result = ''">Result: {{ result }}<Icon name="close" /></button>
         <button tabindex="0" @click="clear">Clear all</button>
       </div>
       <ul v-if="found.length" ref="list" :class="{ cards, table: !cards && !playing }"
@@ -290,7 +358,10 @@ function followClick(event: MouseEvent) {
         <template v-for="group in visible" :key="group[0]!.played ?? 'unknown'">
           <li v-if="cards" class="session" role="presentation">
             <h2>{{ sessionLabel(group) }}</h2>
-            <small>{{ group.length }} {{ group.length === 1 ? "replay" : "replays" }}</small>
+            <span class="tally">
+              <strong v-if="sessionSummary(group, viewer)" class="record">{{ sessionSummary(group, viewer) }}</strong>
+              <small>{{ group.length }} {{ group.length === 1 ? "replay" : "replays" }}</small>
+            </span>
           </li>
           <li v-for="row in group" :key="row.key" :class="{ single: group.length === 1 }">
             <button class="fields replay" :tabindex="row.key === tabStop ? 0 : -1"
@@ -318,8 +389,8 @@ function followClick(event: MouseEvent) {
                   </span>
                 </template>
               </span>
-              <span class="result" :class="{ win: row.result === 'Saver: win', loss: row.result === 'Saver: loss' }">
-                {{ row.result || (row.readable ? "Unknown" : "File error") }}
+              <span class="result" :class="rowView(row).outcome ?? ''">
+                {{ rowView(row).label || (row.readable ? "Unknown" : "File error") }}
               </span>
               <span class="score">
                 <small v-if="row.forfeit" title="Forfeit">FF</small>
@@ -367,17 +438,20 @@ function followClick(event: MouseEvent) {
       <p>{{ details.details.join(" · ") }}</p>
       <p v-if="details.error">{{ details.error }}</p>
       <div v-if="details.score" class="stadium">
-        <div><span>Blue</span>{{ details.score.blue }}</div>
-        <div><span>Orange</span>{{ details.score.orange }}</div>
+        <div><span>Blue{{ detailsView?.side === 0 ? sideTag : "" }}</span>{{ details.score.blue }}</div>
+        <div><span>Orange{{ detailsView?.side === 1 ? sideTag : "" }}</span>{{ details.score.orange }}</div>
       </div>
-      <p v-if="details.match.length">{{ details.match.join(" · ") }}</p>
+      <p v-if="matchSummary(details).length">{{ matchSummary(details).join(" · ") }}</p>
       <button class="primary" tabindex="0" :disabled="busy || !details.readable" @click="select(details, true)">
         <Icon name="play" /> Play replay
       </button>
       <section v-for="team in details.teams" :key="team.label">
         <h3>{{ team.label }}</h3>
-        <p v-for="(name, i) in team.names" :key="i"><bdi>{{ name }}</bdi></p>
+        <p v-for="(player, i) in team.players" :key="i">
+          <bdi>{{ player.label }}</bdi>{{ player.id === viewer && detailsView?.side === team.team ? " · You" : "" }}
+        </p>
       </section>
+      <p v-if="details.savedBy" class="saved-by">Saved by <bdi>{{ details.savedBy }}</bdi></p>
       <section>
         <h3>File</h3>
         <p><bdi>{{ details.file }}</bdi></p>
@@ -404,8 +478,10 @@ function followClick(event: MouseEvent) {
     <label>Team size<select v-model="size"><option value="">Any</option>
       <option v-for="item in sizes" :key="item">{{ item }}</option>
     </select></label>
-    <label>Result<select v-model="result"><option value="">Any</option>
-      <option>Saver: win</option><option>Saver: loss</option>
+    <label>Result<select v-model="result" aria-label="Result"><option value="">Any</option>
+      <option value="Win">Win</option>
+      <option value="Loss">Loss</option>
+      <option value="Unknown">Unknown</option>
     </select></label>
     <div class="buttons">
       <button tabindex="0" @click="clear">Clear all</button>
