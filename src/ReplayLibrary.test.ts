@@ -334,6 +334,29 @@ test("same-name players without account IDs across matches stay unknown and are 
   expect(wrapper.get(".session .record").text()).toBe("1W · 0L");
 });
 
+test("session record reflects the whole session even when search or Result filters narrow visible cards", async () => {
+  const { wrapper, list } = start();
+  const sky0 = { id: "a:sky", name: "Sky", team: 0, is_bot: false };
+  const sky1 = { id: "a:sky", name: "Sky", team: 1, is_bot: false };
+  await list([
+    readable(1, { date: "2026-12-26 21-48-00", map: "Stadium_P", winner: 0, players: [sky0] }),
+    readable(2, { date: "2026-12-26 21-35-00", map: "Park_P", winner: 0, players: [sky1] }),
+    readable(3, { date: "2026-12-26 21-20-00", map: "street_p", winner: 1, players: [sky1] }),
+  ]);
+  await wrapper.get('[aria-label="Viewing as"]').setValue("a:sky");
+  expect(wrapper.get(".session .record").text()).toBe("2W · 1L");
+
+  await wrapper.get(".filter").trigger("click");
+  await wrapper.get('dialog [aria-label="Result"]').setValue("Win");
+  await wrapper.get("dialog:last-child .primary").trigger("click");
+  expect(wrapper.findAll(".replay")).toHaveLength(2);
+  expect(wrapper.get(".session .record").text()).toBe("2W · 1L");
+
+  await wrapper.get("input").setValue("dfh");
+  expect(wrapper.findAll(".replay")).toHaveLength(1);
+  expect(wrapper.get(".session .record").text()).toBe("2W · 1L");
+});
+
 test("shows Blue, Orange and unassigned players in groups, keeping unnamed slots", async () => {
   const { wrapper, list } = start();
   const players = [

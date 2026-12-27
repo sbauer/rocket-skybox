@@ -31,6 +31,8 @@ struct Listed {
     /// How many lists were started. Only the last one may become the current list, so
     /// that a slow list of the folder before can't replace the one of a new folder.
     started: u64,
+    /// Fallback per-session secret when the config folder is not writable.
+    fallback_secret: Option<[u8; 32]>,
 }
 
 /// The app's settings, in a file in its configuration folder.
@@ -140,73 +142,82 @@ struct RawPlayer {
     epic_account_id: Option<String>,
 }
 
-impl From<RawReplays> for Replays {
-    fn from(raw: RawReplays) -> Self {
-        Self {
-            directory: raw.directory,
-            replays: raw.replays.into_iter().map(Replay::from).collect(),
+impl RawReplays {
+    fn into_replays(self, secret: &[u8; 32]) -> Replays {
+        Replays {
+            directory: self.directory,
+            replays: self
+                .replays
+                .into_iter()
+                .map(|replay| replay.into_replay(secret))
+                .collect(),
         }
     }
 }
 
-impl From<RawReplay> for Replay {
-    fn from(raw: RawReplay) -> Self {
-        Self {
-            position: raw.position,
-            path: raw.path,
-            file: raw.file,
-            modified: raw.modified,
-            status: raw.status,
-            error: raw.error,
-            replay_id: raw.replay_id,
-            name: raw.name,
-            date: raw.date,
-            map: raw.map,
-            match_type: raw.match_type,
-            team_size: raw.team_size,
-            length_seconds: raw.length_seconds,
-            blue_score: raw.blue_score,
-            blue_score_derived: raw.blue_score_derived,
-            orange_score: raw.orange_score,
-            orange_score_derived: raw.orange_score_derived,
-            winner: raw.winner,
-            winner_derived: raw.winner_derived,
-            forfeit: raw.forfeit,
-            saved_by: raw.saved_by,
-            saved_by_team: raw.saved_by_team,
-            saved_by_team_derived: raw.saved_by_team_derived,
-            players: raw.players.into_iter().map(Player::from).collect(),
+impl RawReplay {
+    fn into_replay(self, secret: &[u8; 32]) -> Replay {
+        Replay {
+            position: self.position,
+            path: self.path,
+            file: self.file,
+            modified: self.modified,
+            status: self.status,
+            error: self.error,
+            replay_id: self.replay_id,
+            name: self.name,
+            date: self.date,
+            map: self.map,
+            match_type: self.match_type,
+            team_size: self.team_size,
+            length_seconds: self.length_seconds,
+            blue_score: self.blue_score,
+            blue_score_derived: self.blue_score_derived,
+            orange_score: self.orange_score,
+            orange_score_derived: self.orange_score_derived,
+            winner: self.winner,
+            winner_derived: self.winner_derived,
+            forfeit: self.forfeit,
+            saved_by: self.saved_by,
+            saved_by_team: self.saved_by_team,
+            saved_by_team_derived: self.saved_by_team_derived,
+            players: self
+                .players
+                .into_iter()
+                .map(|player| player.into_player(secret))
+                .collect(),
         }
     }
 }
 
-impl From<RawPlayer> for Player {
-    fn from(raw: RawPlayer) -> Self {
-        let id = player_key(&raw);
-        Self {
+impl RawPlayer {
+    fn into_player(self, secret: &[u8; 32]) -> Player {
+        let id = player_key(&self, secret);
+        Player {
             id,
-            name: raw.name,
-            team: raw.team,
-            score: raw.score,
-            goals: raw.goals,
-            assists: raw.assists,
-            saves: raw.saves,
-            shots: raw.shots,
-            is_bot: raw.is_bot,
+            name: self.name,
+            team: self.team,
+            score: self.score,
+            goals: self.goals,
+            assists: self.assists,
+            saves: self.saves,
+            shots: self.shots,
+            is_bot: self.is_bot,
         }
     }
 }
 
 /// Derives an opaque local key for a non-bot player without exposing raw account IDs.
-/// Uses nonempty Epic account ID, else `(platform, nonzero online_id)`.
+/// Uses nonempty Epic account ID, else `(platform, nonzero online_id)`, keyed with a
+/// per-installation random secret so keys cannot be reversed or correlated across machines.
 /// Players without a verified account or online ID get `None` so bare names are never
 /// treated as globally unique identities across matches.
-fn player_key(player: &RawPlayer) -> Option<String> {
+fn player_key(player: &RawPlayer, secret: &[u8; 32]) -> Option<String> {
     if player.is_bot == Some(true) {
         return None;
     }
     if let Some(epic) = non_empty(player.epic_account_id.as_deref()) {
-        return Some(opaque_key("a:", &[b"epic", epic.as_bytes()]));
+        return Some(opaque_key("a:", secret, &[b"epic", epic.as_bytes()]));
     }
     if let (Some(platform), Some(online_id)) = (
         non_empty(player.platform.as_deref()),
@@ -215,6 +226,7 @@ fn player_key(player: &RawPlayer) -> Option<String> {
     {
         return Some(opaque_key(
             "a:",
+            secret,
             &[b"online", platform.as_bytes(), online_id.as_bytes()],
         ));
     }
@@ -225,8 +237,10 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|text| !text.is_empty())
 }
 
-fn opaque_key(prefix: &str, parts: &[&[u8]]) -> String {
-    let mut input = Vec::from(&b"skybox-player-v1"[..]);
+fn opaque_key(prefix: &str, secret: &[u8; 32], parts: &[&[u8]]) -> String {
+    let mut input = Vec::from(&b"skybox-player-v2"[..]);
+    input.push(0);
+    input.extend_from_slice(secret);
     for part in parts {
         input.push(0);
         input.extend_from_slice(&(part.len() as u64).to_be_bytes());
@@ -240,6 +254,107 @@ fn opaque_key(prefix: &str, parts: &[&[u8]]) -> String {
         let _ = write!(key, "{byte:02x}");
     }
     key
+}
+
+/// Reads or creates a per-installation 32-byte secret beside `settings.json`.
+/// Falls back to an in-memory per-session secret if `settings` is not an absolute
+/// path or the directory is not writable.
+fn load_or_create_secret(settings: &Path, library: &Library) -> [u8; 32] {
+    if settings.is_absolute()
+        && let Some(secret) = persisted_secret(&settings.with_file_name("player-key.secret"))
+    {
+        return secret;
+    }
+    let mut listed = library.listed();
+    *listed.fallback_secret.get_or_insert_with(random_secret)
+}
+
+fn persisted_secret(path: &Path) -> Option<[u8; 32]> {
+    if let Some(existing) = read_secret(path) {
+        return Some(existing);
+    }
+    let secret = random_secret();
+    let parent = path.parent()?;
+    fs::create_dir_all(parent).ok()?;
+    match create_secret_file(path, &secret) {
+        Ok(()) => Some(secret),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => read_secret(path),
+        Err(_) => None,
+    }
+}
+
+fn read_secret(path: &Path) -> Option<[u8; 32]> {
+    let bytes = fs::read(path).ok()?;
+    bytes.try_into().ok()
+}
+
+fn create_secret_file(path: &Path, secret: &[u8; 32]) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    if let Err(error) = file.write_all(secret) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn random_secret() -> [u8; 32] {
+    if let Ok(secret) = os_random_bytes() {
+        return secret;
+    }
+    // Unreachable on supported platforms; mix process/time entropy as a last resort.
+    let mut fallback = Vec::new();
+    fallback.extend_from_slice(&process::id().to_be_bytes());
+    let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+    fallback.extend_from_slice(&now.as_nanos().to_be_bytes());
+    sha256(&fallback)
+}
+
+#[cfg(unix)]
+fn os_random_bytes() -> io::Result<[u8; 32]> {
+    use std::io::Read as _;
+    let mut buf = [0u8; 32];
+    File::open("/dev/urandom")?.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+#[cfg(windows)]
+fn os_random_bytes() -> io::Result<[u8; 32]> {
+    #[link(name = "bcrypt")]
+    unsafe extern "system" {
+        fn BCryptGenRandom(
+            h_algorithm: *mut std::ffi::c_void,
+            pb_buffer: *mut u8,
+            cb_buffer: u32,
+            dw_flags: u32,
+        ) -> i32;
+    }
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    let mut buf = [0u8; 32];
+    // SAFETY: `buf` is a valid writable 32-byte buffer and null algorithm is documented
+    // with `BCRYPT_USE_SYSTEM_PREFERRED_RNG`.
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status == 0 {
+        Ok(buf)
+    } else {
+        Err(io::Error::other(format!(
+            "BCryptGenRandom failed: {status}"
+        )))
+    }
 }
 
 /// Minimal FIPS 180-4 SHA-256 so player keys need no extra crate dependency.
@@ -442,7 +557,9 @@ impl Library {
             if let Some(folder) = &folder {
                 args.extend([OsStr::new("--dir"), folder.as_os_str()]);
             }
-            parse(&rocket(&args)?)
+            let bytes = rocket(&args)?;
+            let secret = load_or_create_secret(settings, self);
+            parse(&bytes, &secret)
         });
         let mut listed = self.listed();
         if listed.started != number {
@@ -475,7 +592,7 @@ impl Library {
     }
 }
 
-fn parse(json: &[u8]) -> Result<Replays, ListError> {
+fn parse(json: &[u8], secret: &[u8; 32]) -> Result<Replays, ListError> {
     #[derive(Deserialize)]
     struct Version {
         schema_version: u64,
@@ -489,7 +606,7 @@ fn parse(json: &[u8]) -> Result<Replays, ListError> {
         )));
     }
     serde_json::from_slice::<RawReplays>(json)
-        .map(Replays::from)
+        .map(|raw| raw.into_replays(secret))
         .map_err(invalid)
 }
 
@@ -592,6 +709,8 @@ mod tests {
         ]
     }"#;
 
+    const TEST_SECRET: [u8; 32] = [0x42; 32];
+
     #[test]
     fn results_keep_the_match_fields_but_not_player_identifiers() {
         let mut expected_replay: serde_json::Value = serde_json::from_str(READABLE).unwrap();
@@ -599,7 +718,9 @@ mod tests {
         input["players"][0]["platform"] = "OnlinePlatform_Steam".into();
         input["players"][0]["online_id"] = "76561198000000123".into();
         input["players"][0]["epic_account_id"] = "example-epic-id".into();
-        let result = serde_json::to_value(parse(&json(1, &input.to_string())).unwrap()).unwrap();
+        let result =
+            serde_json::to_value(parse(&json(1, &input.to_string()), &TEST_SECRET).unwrap())
+                .unwrap();
         let serialized = result.to_string();
         for secret in [
             "OnlinePlatform_Steam",
@@ -625,6 +746,37 @@ mod tests {
     }
 
     #[test]
+    fn player_keys_differ_per_installation_secret_and_persist_across_restarts() {
+        let mut input: serde_json::Value = serde_json::from_str(READABLE).unwrap();
+        input["players"][0]["platform"] = "OnlinePlatform_Steam".into();
+        input["players"][0]["online_id"] = "76561198000000123".into();
+        let payload = json(1, &input.to_string());
+
+        let folder_a = test_folder("secret a");
+        let folder_b = test_folder("secret b");
+        let settings_a = folder_a.join("settings.json");
+        let settings_b = folder_b.join("settings.json");
+
+        let first = Library::default()
+            .list(&settings_a, |_| Ok(payload.clone()))
+            .unwrap();
+        let relaunched = Library::default()
+            .list(&settings_a, |_| Ok(payload.clone()))
+            .unwrap();
+        let other_install = Library::default()
+            .list(&settings_b, |_| Ok(payload))
+            .unwrap();
+
+        let id_a = first.replays[0].players[0].id.as_deref().unwrap();
+        let id_a_relaunch = relaunched.replays[0].players[0].id.as_deref().unwrap();
+        let id_b = other_install.replays[0].players[0].id.as_deref().unwrap();
+        assert_eq!(id_a, id_a_relaunch);
+        assert_ne!(id_a, id_b);
+        fs::remove_dir_all(folder_a).unwrap();
+        fs::remove_dir_all(folder_b).unwrap();
+    }
+
+    #[test]
     fn player_identity_requires_account_or_online_id_and_leaves_idless_unknown() {
         let mut first: serde_json::Value = serde_json::from_str(READABLE).unwrap();
         first["players"] = serde_json::json!([
@@ -644,7 +796,7 @@ mod tests {
             {"name":"Alex","team":0,"score":null,"goals":null,"assists":null,"saves":null,"shots":null,"is_bot":false,"platform":null,"online_id":null,"epic_account_id":null}
         ]);
         let combined = format!("{first}, {second}");
-        let parsed = parse(&json(1, &combined)).unwrap();
+        let parsed = parse(&json(1, &combined), &TEST_SECRET).unwrap();
         let ids: Vec<_> = parsed.replays[0]
             .players
             .iter()
@@ -701,7 +853,7 @@ mod tests {
         replay["winner_derived"] = false.into();
         replay["saved_by_team_derived"] = false.into();
         replay["players"] = serde_json::json!([]);
-        let result = parse(&json(1, &replay.to_string())).unwrap();
+        let result = parse(&json(1, &replay.to_string()), &TEST_SECRET).unwrap();
         assert_eq!(serde_json::to_value(&result.replays[0]).unwrap(), replay);
     }
 

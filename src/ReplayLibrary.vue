@@ -75,16 +75,17 @@ const found = computed(() =>
 const cards = computed(() => layout.value === "Sessions" && !playing);
 const visible = computed(() => {
   const matches = new Set(found.value);
-  const filtered = groups.value.map((group) => group.filter((row) => matches.has(row)))
-    .filter((group) => group.length);
+  const filtered = groups.value
+    .map((full) => ({ full, rows: full.filter((row) => matches.has(row)) }))
+    .filter(({ rows }) => rows.length);
   if (oldest.value) {
-    const undated = filtered.at(-1)?.[0]?.played === null ? filtered.pop() : undefined;
-    filtered.reverse().forEach((group) => group.reverse());
+    const undated = filtered.at(-1)?.rows[0]?.played === null ? filtered.pop() : undefined;
+    filtered.reverse().forEach(({ rows }) => rows.reverse());
     if (undated) filtered.push(undated);
   }
   return filtered;
 });
-const ordered = computed(() => visible.value.flat());
+const ordered = computed(() => visible.value.flatMap((group) => group.rows));
 const details = computed(() => found.value.find((row) => row.key === selected.value));
 const detailsView = computed(() => (details.value ? rowView(details.value) : null));
 const sideTag = computed(() =>
@@ -355,15 +356,15 @@ function followClick(event: MouseEvent) {
           <span>Played</span><span>Replay</span><span class="roster">Players</span>
           <span>Result</span><span>Score</span><span class="duration">Length</span>
         </li>
-        <template v-for="group in visible" :key="group[0]!.played ?? 'unknown'">
+        <template v-for="group in visible" :key="group.rows[0]!.played ?? 'unknown'">
           <li v-if="cards" class="session" role="presentation">
-            <h2>{{ sessionLabel(group) }}</h2>
+            <h2>{{ sessionLabel(group.rows) }}</h2>
             <span class="tally">
-              <strong v-if="sessionSummary(group, viewer)" class="record">{{ sessionSummary(group, viewer) }}</strong>
-              <small>{{ group.length }} {{ group.length === 1 ? "replay" : "replays" }}</small>
+              <strong v-if="sessionSummary(group.full, viewer)" class="record">{{ sessionSummary(group.full, viewer) }}</strong>
+              <small>{{ group.rows.length }} {{ group.rows.length === 1 ? "replay" : "replays" }}</small>
             </span>
           </li>
-          <li v-for="row in group" :key="row.key" :class="{ single: group.length === 1 }">
+          <li v-for="row in group.rows" :key="row.key" :class="{ single: group.rows.length === 1 }">
             <button class="fields replay" :tabindex="row.key === tabStop ? 0 : -1"
               :class="{ unreadable: !row.readable }"
               :aria-current="row.key === marked" :aria-disabled="busy || (playing && !row.readable)"

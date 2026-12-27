@@ -84,9 +84,14 @@ export function perspective(row: Row, viewer: string): MatchPerspective {
     return { side, outcome, label };
   }
   const matches = row.players.filter((player) => !player.bot && player.id === viewer);
-  if (matches.length !== 1) return { side: null, outcome: null, label: "" };
-  const side = matches[0]!.team;
-  if (side !== 0 && side !== 1) return { side: null, outcome: null, label: "" };
+  if (matches.length === 0) return { side: null, outcome: null, label: "" };
+  const teams = new Set<Team>();
+  for (const match of matches) {
+    if (match.team !== 0 && match.team !== 1) return { side: null, outcome: null, label: "" };
+    teams.add(match.team);
+  }
+  if (teams.size !== 1) return { side: null, outcome: null, label: "" };
+  const side = [...teams][0]!;
   const outcome = row.winner === null ? null : row.winner === side ? "win" : "loss";
   const label = outcome === "win" ? "Win" : outcome === "loss" ? "Loss" : "";
   return { side, outcome, label };

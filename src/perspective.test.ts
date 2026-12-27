@@ -110,9 +110,11 @@ test("perspective derives Blue and Orange outcomes without trusting roster order
   });
 });
 
-test("missing players, ambiguous duplicates and unknown winners stay unknown", () => {
+test("missing players, conflicting duplicate teams and unknown winners stay unknown; same-team duplicates resolve", () => {
   const sky = player({ id: "a:sky", name: "Sky", team: 0 });
-  const skyDup = player({ id: "a:sky", name: "Sky", team: 1 });
+  const skyGuest = player({ id: "a:sky", name: "Sky (2)", team: 0 });
+  const skyOtherTeam = player({ id: "a:sky", name: "Sky", team: 1 });
+  const skyUnknownTeam = player({ id: "a:sky", name: "Sky", team: null });
   const unassigned = player({ id: "a:mika", name: "Mika", team: null });
 
   expect(perspective(row({ winner: 0, players: [sky] }), "a:other")).toEqual({
@@ -120,7 +122,19 @@ test("missing players, ambiguous duplicates and unknown winners stay unknown", (
     outcome: null,
     label: "",
   });
-  expect(perspective(row({ winner: 0, players: [sky, skyDup] }), "a:sky")).toEqual({
+  // Split-screen guests sharing an account ID on the same team still have an unambiguous side.
+  expect(perspective(row({ winner: 0, players: [sky, skyGuest] }), "a:sky")).toEqual({
+    side: 0,
+    outcome: "win",
+    label: "Win",
+  });
+  // Conflicting teams or any missing team among matching entries stays unknown.
+  expect(perspective(row({ winner: 0, players: [sky, skyOtherTeam] }), "a:sky")).toEqual({
+    side: null,
+    outcome: null,
+    label: "",
+  });
+  expect(perspective(row({ winner: 0, players: [sky, skyUnknownTeam] }), "a:sky")).toEqual({
     side: null,
     outcome: null,
     label: "",
