@@ -46,6 +46,8 @@ export interface LibraryPlayer {
 export interface ReadableReplay extends ReplayFile {
   status: "ok";
   error: null;
+  /** The recording's embedded Id, when present. It is not a match or player identifier. */
+  replay_id: string | null;
   /** The name that the player gave it. Most have none. */
   name: string | null;
   /** As written in the replay, in more than one format and without a time zone. */
@@ -76,6 +78,7 @@ export interface UnreadableReplay extends ReplayFile {
   status: "unreadable";
   /** Why it can't be read. */
   error: string;
+  replay_id: null;
   name: null;
   date: null;
   map: null;

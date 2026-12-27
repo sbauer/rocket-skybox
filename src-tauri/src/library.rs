@@ -54,6 +54,7 @@ struct Replay {
     modified: Option<String>,
     status: Status,
     error: Option<String>,
+    replay_id: Option<String>,
     name: Option<String>,
     date: Option<String>,
     map: Option<String>,
@@ -351,6 +352,7 @@ mod tests {
     const READABLE: &str = r#"{
         "position": 1, "path": "/d/a.replay", "file": "a.replay",
         "modified": "2026-12-20T21:14:00Z", "status": "ok", "error": null,
+        "replay_id": "0123456789ABCDEF0123456789ABCDEF",
         "name": null, "date": "2026-12-20 21-14-00", "map": "street_p",
         "match_type": "Online", "blue_score": 2, "blue_score_derived": false,
         "orange_score": 0, "orange_score_derived": true,
@@ -378,6 +380,7 @@ mod tests {
     fn unknown_match_fields_stay_unknown() {
         let mut replay: serde_json::Value = serde_json::from_str(READABLE).unwrap();
         for field in [
+            "replay_id",
             "team_size",
             "length_seconds",
             "winner",
@@ -594,6 +597,7 @@ mod tests {
         assert_eq!(replays.len(), 1);
         let replay = &replays[0];
         assert!(matches!(replay.status, Status::Unreadable));
+        assert_eq!(replay.replay_id, None);
         assert!(replay.players.is_empty());
         assert_eq!(replay.winner, None);
         assert_eq!(replay.forfeit, None);
