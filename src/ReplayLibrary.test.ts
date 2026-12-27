@@ -8,6 +8,7 @@ import { unknownMatch } from "../tests/library";
 
 enableAutoUnmount(afterEach);
 afterEach(clearMocks);
+afterEach(() => localStorage.clear());
 
 const HOSTILE = "<img src=x onerror=alert(1)>";
 
@@ -156,27 +157,283 @@ test("shows hostile texts only as text", async () => {
   expect(wrapper.find("img").exists()).toBe(false);
 });
 
-test("searches both rosters and shows the saver's result only when known", async () => {
+test("searches both rosters and shows the saver's result only when Saver perspective is chosen", async () => {
   const { wrapper, list, calls } = start();
   const match = {
     team_size: 2, length_seconds: 369, forfeit: true, winner: 1, saved_by: "Nova",
     players: [
-      { name: "Nova", team: 1, is_bot: false },
-      { name: HOSTILE, team: 0, is_bot: true },
+      { id: "a:nova", name: "Nova", team: 1, is_bot: false },
+      { id: null, name: HOSTILE, team: 0, is_bot: true },
     ],
   };
   await list([readable(1, { ...match, saved_by_team: 1 }), readable(2, match)]);
   expect(wrapper.find("img").exists()).toBe(false);
+  expect(wrapper.get<HTMLSelectElement>('[aria-label="Viewing as"]').element.value).toBe("");
+  expect(wrapper.find(".session .record").exists()).toBe(false);
+  expect(wrapper.findAll(".replay")[0]!.text()).not.toContain("Saver:");
+  await wrapper.get('[aria-label="Viewing as"]').setValue("saver");
   expect(wrapper.findAll(".replay")[1]!.text()).not.toContain("Saver:");
+  await wrapper.get("input").setValue("saver: win");
+  expect(wrapper.findAll(".replay")).toHaveLength(1);
   await wrapper.get("input").setValue("nova img 2v2 6:09 win forfeit");
   expect(wrapper.findAll(".replay")).toHaveLength(1);
   const row = wrapper.get(".replay");
   expect(row.text()).toContain(`${HOSTILE} (bot)`);
   await row.trigger("click");
   expect(wrapper.get("aside").text()).toContain("2v2 · ~6:09 · Saver: win · Forfeit");
+  expect(wrapper.get("aside .stadium").text()).toContain("Orange · Saver");
   await wrapper.get("aside .primary").trigger("click");
   expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/1.replay" }]]);
   expect(calls).toHaveLength(1);
+});
+
+test("switching viewer updates results, session totals, filters, details and playback without altering scores or sessions", async () => {
+  const { wrapper, list } = start();
+  const sky0 = { id: "a:sky", name: "Sky", team: 0, is_bot: false };
+  const sky1 = { id: "a:sky", name: "Sky", team: 1, is_bot: false };
+  const nova0 = { id: "a:nova", name: "Nova", team: 0, is_bot: false };
+  const nova1 = { id: "a:nova", name: "Nova", team: 1, is_bot: false };
+  const replays = [
+    readable(1, {
+      date: "2026-12-26 21-48-00",
+      name: "Great comeback",
+      blue_score: 3,
+      orange_score: 2,
+      winner: 0,
+      saved_by: "Nova",
+      saved_by_team: 1,
+      players: [nova1, sky0],
+    }),
+    readable(2, {
+      date: "2026-12-26 21-35-00",
+      blue_score: 1,
+      orange_score: 4,
+      winner: 1,
+      saved_by: "Sky",
+      saved_by_team: 1,
+      players: [nova0, sky1],
+    }),
+    readable(3, {
+      date: "2026-12-26 19-00-00",
+      blue_score: 2,
+      orange_score: null,
+      winner: null,
+      saved_by: "Sky",
+      saved_by_team: 0,
+      players: [sky0],
+    }),
+  ];
+  await list(replays);
+
+  const selector = wrapper.get<HTMLSelectElement>('[aria-label="Viewing as"]');
+  // Sky saved 2 replays vs Nova's 1, so Sky appears first after No player and Replay saver.
+  expect(selector.findAll("option").map((option) => option.text())).toEqual([
+    "No player", "Replay saver", "Sky", "Nova",
+  ]);
+  expect(wrapper.findAll(".session")).toHaveLength(2);
+  expect(wrapper.find("aside, [aria-current=true]").exists()).toBe(false);
+
+  // Choosing a viewer never auto-selects a replay or regroups sessions.
+  await selector.setValue("a:sky");
+  expect(wrapper.find("aside, [aria-current=true]").exists()).toBe(false);
+  expect(wrapper.findAll(".session")).toHaveLength(2);
+  expect(wrapper.findAll(".session .record").map((record) => record.text())).toEqual(["2W · 0L"]);
+  expect(wrapper.findAll(".replay .result").map((badge) => badge.text())).toEqual([
+    "Win", "Win", "Unknown",
+  ]);
+
+  // Select the first match (Blue 3 - 2 Orange, saved by Nova).
+  await wrapper.findAll(".replay")[0]!.trigger("click");
+  expect(wrapper.get("aside .stadium").text()).toContain("Blue · You");
+  expect(wrapper.get("aside .stadium").text()).not.toContain("Orange · You");
+  expect(wrapper.get("aside").text()).toContain("Saved by Nova");
+
+  // Switch to Nova (Orange): same 3 - 2 score order, now Loss and Orange · You; selection stays.
+  await selector.setValue("a:nova");
+  expect(wrapper.findAll(".session")).toHaveLength(2);
+  expect(wrapper.get(".replay .score").text()).toBe("Blue 3 – Orange 2");
+  expect(wrapper.get(".replay .result").text()).toBe("Loss");
+  expect(wrapper.findAll(".session .record").map((record) => record.text())).toEqual(["0W · 2L"]);
+  expect(wrapper.get("aside .stadium").text()).toContain("Orange · You");
+  expect(wrapper.get("aside .stadium").text()).not.toContain("Blue · You");
+  expect(wrapper.get("aside").text()).toContain("Saved by Nova");
+
+  // Result filter updates immediately with viewer changes.
+  await wrapper.get(".filter").trigger("click");
+  await wrapper.get('dialog [aria-label="Result"]').setValue("Win");
+  await wrapper.get("dialog:last-child .primary").trigger("click");
+  expect(wrapper.findAll(".replay")).toHaveLength(0);
+  await selector.setValue("a:sky");
+  expect(wrapper.findAll(".replay")).toHaveLength(2);
+  expect(wrapper.get("aside").text()).toContain("Great comeback");
+
+  // Clearing viewer removes session totals and "You" markers without changing scores.
+  await wrapper.get(".chips button:last-child").trigger("click");
+  await selector.setValue("");
+  expect(wrapper.find(".session .record").exists()).toBe(false);
+  expect(wrapper.get("aside .stadium").text()).not.toContain("You");
+  expect(wrapper.get(".replay .score").text()).toBe("Blue 3 – Orange 2");
+
+  // Playback list reflects the chosen viewer too.
+  await selector.setValue("a:nova");
+  await wrapper.setProps({ playing: true, current: "1 /d/1.replay" });
+  expect(wrapper.get(".replay .result").text()).toBe("Loss");
+});
+
+test("remembers the chosen viewer across restarts and keeps it visible if absent in another folder", async () => {
+  const first = start();
+  await first.list([
+    readable(1, {
+      winner: 0,
+      players: [{ id: "a:sky", name: "Sky", team: 0, is_bot: false }],
+    }),
+  ]);
+  await first.wrapper.get('[aria-label="Viewing as"]').setValue("a:sky");
+  expect(first.wrapper.get(".replay .result").text()).toBe("Win");
+  first.wrapper.unmount();
+
+  // Relaunch into a different folder where Sky has no replays yet.
+  const second = start();
+  await second.list([
+    readable(2, {
+      winner: 0,
+      players: [{ id: "a:nova", name: "Nova", team: 0, is_bot: false }],
+    }),
+  ]);
+  const selector = second.wrapper.get<HTMLSelectElement>('[aria-label="Viewing as"]');
+  expect(selector.element.value).toBe("a:sky");
+  expect(selector.text()).toContain("Sky (not in folder)");
+  expect(second.wrapper.get(".replay .result").text()).toBe("Unknown");
+});
+
+test("same-name players without account IDs across matches stay unknown and are not merged", async () => {
+  const { wrapper, list } = start();
+  await list([
+    readable(1, {
+      date: "2026-12-26 21-48-00",
+      winner: 0,
+      players: [{ id: null, name: "Alex", team: 0, is_bot: false }],
+    }),
+    readable(2, {
+      date: "2026-12-26 21-35-00",
+      winner: 1,
+      players: [{ id: null, name: "Alex", team: 1, is_bot: false }],
+    }),
+    readable(3, {
+      date: "2026-12-26 21-20-00",
+      winner: 0,
+      players: [{ id: "a:alex", name: "Alex", team: 0, is_bot: false }],
+    }),
+  ]);
+  const selector = wrapper.get<HTMLSelectElement>('[aria-label="Viewing as"]');
+  expect(selector.findAll("option").map((option) => option.text())).toEqual([
+    "No player", "Replay saver", "Alex",
+  ]);
+  await selector.setValue("a:alex");
+  expect(wrapper.findAll(".replay .result").map((badge) => badge.text())).toEqual([
+    "Unknown", "Unknown", "Win",
+  ]);
+  expect(wrapper.get(".session .record").text()).toBe("1W · 0L");
+});
+
+test("session record reflects the whole session even when search or Result filters narrow visible cards", async () => {
+  const { wrapper, list } = start();
+  const sky0 = { id: "a:sky", name: "Sky", team: 0, is_bot: false };
+  const sky1 = { id: "a:sky", name: "Sky", team: 1, is_bot: false };
+  await list([
+    readable(1, { date: "2026-12-26 21-48-00", map: "Stadium_P", winner: 0, players: [sky0] }),
+    readable(2, { date: "2026-12-26 21-35-00", map: "Park_P", winner: 0, players: [sky1] }),
+    readable(3, { date: "2026-12-26 21-20-00", map: "street_p", winner: 1, players: [sky1] }),
+  ]);
+  await wrapper.get('[aria-label="Viewing as"]').setValue("a:sky");
+  expect(wrapper.get(".session .record").text()).toBe("2W · 1L");
+
+  await wrapper.get(".filter").trigger("click");
+  await wrapper.get('dialog [aria-label="Result"]').setValue("Win");
+  await wrapper.get("dialog:last-child .primary").trigger("click");
+  expect(wrapper.findAll(".replay")).toHaveLength(2);
+  expect(wrapper.get(".session .record").text()).toBe("2W · 1L");
+
+  await wrapper.get("input").setValue("dfh");
+  expect(wrapper.findAll(".replay")).toHaveLength(1);
+  expect(wrapper.get(".session .record").text()).toBe("2W · 1L");
+  expect(wrapper.get(".session small").text()).toBe("1 of 3 replays");
+});
+
+test("unknown-team viewer is not tagged You in details and outcome searches match from word start", async () => {
+  const { wrapper, list } = start();
+  const skyUnknown = { id: "a:sky", name: "Sky", team: null, is_bot: false };
+  const skyBlue = { id: "a:sky", name: "Sky", team: 0, is_bot: false };
+  await list([
+    readable(1, { date: "2026-12-26 21-48-00", winner: 0, players: [skyUnknown] }),
+    readable(2, { date: "2026-12-26 21-35-00", winner: 0, players: [skyBlue] }),
+  ]);
+
+  // Substrings inside "unknown" must not match every row when no viewer is selected.
+  for (const query of ["no", "now", "own", "know"]) {
+    await wrapper.get("input").setValue(query);
+    expect(wrapper.findAll(".replay"), query).toHaveLength(0);
+  }
+  await wrapper.get("input").setValue("");
+
+  // Win/Loss filter with No player explains choosing a viewer.
+  await wrapper.get(".filter").trigger("click");
+  await wrapper.get('dialog [aria-label="Result"]').setValue("Win");
+  expect(wrapper.get("dialog:last-child").text()).toContain("Viewing as");
+  await wrapper.get("dialog:last-child .primary").trigger("click");
+  expect(wrapper.get(".message").text()).toContain("Choose a player under Viewing as");
+  await wrapper.get(".chips button:last-child").trigger("click");
+
+  await wrapper.get('[aria-label="Viewing as"]').setValue("a:sky");
+  await wrapper.findAll(".replay")[0]!.trigger("click");
+  expect(wrapper.get("aside").text()).toContain("Unknown team");
+  expect(wrapper.get("aside").text()).not.toContain("· You");
+
+  await wrapper.get("input").setValue("unknown");
+  expect(wrapper.findAll(".replay")).toHaveLength(1);
+  expect(wrapper.get(".replay .result").text()).toBe("Unknown");
+});
+
+test("changing and clearing the viewer in Table updates memoized rows and keeps selection", async () => {
+  const { wrapper, list } = start();
+  const sky0 = { id: "a:sky", name: "Sky", team: 0, is_bot: false };
+  const nova1 = { id: "a:nova", name: "Nova", team: 1, is_bot: false };
+  await list([
+    readable(1, {
+      date: "2026-12-26 21-48-00",
+      blue_score: 3,
+      orange_score: 2,
+      winner: 0,
+      players: [sky0, nova1],
+    }),
+    readable(2, {
+      date: "2026-12-26 19-00-00",
+      blue_score: 1,
+      orange_score: 4,
+      winner: 1,
+      players: [sky0, nova1],
+    }),
+  ]);
+  await wrapper.get(".switch button:last-child").trigger("click");
+  await wrapper.findAll(".table .replay")[0]!.trigger("click");
+  expect(wrapper.findAll(".table .replay .result").map((el) => el.text())).toEqual([
+    "Unknown", "Unknown",
+  ]);
+
+  const selector = wrapper.get('[aria-label="Viewing as"]');
+  await selector.setValue("a:sky");
+  expect(wrapper.findAll(".table .replay .result").map((el) => el.text())).toEqual(["Win", "Loss"]);
+  expect(wrapper.get("aside .stadium").text()).toContain("Blue · You");
+
+  await selector.setValue("a:nova");
+  expect(wrapper.findAll(".table .replay .result").map((el) => el.text())).toEqual(["Loss", "Win"]);
+  expect(wrapper.get("aside .stadium").text()).toContain("Orange · You");
+
+  await selector.setValue("");
+  expect(wrapper.findAll(".table .replay .result").map((el) => el.text())).toEqual([
+    "Unknown", "Unknown",
+  ]);
+  expect(wrapper.get("aside .stadium").text()).not.toContain("You");
 });
 
 test("shows Blue, Orange and unassigned players in groups, keeping unnamed slots", async () => {

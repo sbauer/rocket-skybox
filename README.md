@@ -12,7 +12,7 @@ The app opens on **Sessions** with no replay selected. A break of an hour or mor
 
 If a custom folder is unavailable, reconnect the drive and select **Retry**, or open Settings to change the location. Skybox won't switch folders on its own. Select **Refresh** after saving a new replay.
 
-Search by map, date, mode, replay name or player. When recorded, the list also shows team size, estimated length, forfeits and the result for the player who saved the replay, not necessarily you. Try `2v2 win` or `forfeit` to narrow the list.
+Search by map, date, mode, replay name or player. When recorded, the list also shows team size, estimated length and forfeits. Use **Viewing as** to choose a player (or **Replay saver**) to see wins, losses and session records from that perspective, then try `2v2 win` or `forfeit` to narrow the list.
 
 Select a replay to see its details, then choose **Play replay**. Double-click or press Enter to play directly. You can also open any `.replay` file with **Open replay...** or by dragging it onto the window. Press `V` or the **3D** button to switch between 2D and 3D, the space bar to pause, and the arrow keys to go back or forward 5 seconds. Hold the pointer over a control to see its key.
 

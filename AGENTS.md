@@ -7,7 +7,7 @@ Repository-specific guidelines for working on `rocket-skybox`. The plan and the 
 | Path | Content |
 | --- | --- |
 | `src/` | The window: [Vue](https://vuejs.org) 3 single-file components in TypeScript (`<script setup lang="ts">`). `main.ts` starts it, `App.vue` is the top component and shows the match. |
-| `src/ReplayLibrary.vue` | The list beside the match, with its search and its messages. `replays.ts` makes the text of each row and searches it, `maps.ts` has the readable map names, and `problems.ts` explains why there is no list. |
+| `src/ReplayLibrary.vue` | The list beside the match, with its search and its messages. `replays.ts` makes the text of each row and searches it, `perspective.ts` derives viewer options, results and session totals, `maps.ts` has the readable map names, and `problems.ts` explains why there is no list. |
 | `src/library.ts` | The commands for the replay library, with the types of their results. |
 | `src/*.test.ts` | Script tests, next to the file they test, with [Vitest](https://vitest.dev). |
 | `tests/` | Script tests of the app's settings. |
@@ -79,7 +79,7 @@ A file dropped on the window goes to the Rust code, which remembers its path and
 
 `list_replays` runs `rocket replays list --format json` and keeps the paths it returns as the current list. `src/library.ts` documents the library commands for the window. [`docs/json.md`](https://github.com/sbauer/rocket-cli/blob/main/docs/json.md#library-json) in rocket-cli describes the JSON. The app refuses a `schema_version` it doesn't know. When a new `rocket` has another one, change `library.rs` and `library.ts` together.
 
-The chosen folder is in `settings.json` in the app's configuration folder, and replaces the one that `rocket` would find. The window's size and position are next to it in `.window-state.json`, which `tauri-plugin-window-state` writes. Whether the list is hidden is in the window's `localStorage`.
+The chosen folder is in `settings.json` in the app's configuration folder, and replaces the one that `rocket` would find. `player-key.secret` next to it holds a per-installation random secret used in Rust to key opaque player IDs without exposing raw account identifiers to the window (deleting it resets the remembered viewer). The window's size and position are next to it in `.window-state.json`, which `tauri-plugin-window-state` writes. Whether the list is hidden and the chosen viewer's opaque key and display label are in the window's `localStorage`.
 
 ## Stars and notes
 

@@ -148,7 +148,7 @@ test("match size, length and digits in player names are not days of the month", 
     team_size: 2,
     length_seconds: 372,
     players: ["Nova20", "Mika 77", "42", "18 Comet", "★★"].map((name) => ({
-      name, team: null, score: null, goals: null, assists: null, saves: null, shots: null, is_bot: false,
+      id: null, name, team: null, score: null, goals: null, assists: null, saves: null, shots: null, is_bot: false,
     })),
   });
   for (const query of ["dec 2", "dec 12", "dec 6", "dec 20", "dec 42", "dec 77", "77", "12", "0:12"]) {

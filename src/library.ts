@@ -32,6 +32,8 @@ interface ReplayFile {
 }
 
 export interface LibraryPlayer {
+  /** Opaque local key derived by Rust, or null for bots and unidentifiable players. */
+  id: string | null;
   name: string | null;
   team: number | null;
   score: number | null;
