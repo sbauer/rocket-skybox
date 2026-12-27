@@ -39,6 +39,8 @@ export interface Row {
   forfeit: boolean;
   error: string | null;
   players: RowPlayer[];
+  /** True when a damaged replay exceeded the bounded player roster. */
+  rosterTruncated: boolean;
   teams: RowTeam[];
   score: { blue: string; orange: string } | null;
   readable: boolean;
@@ -78,7 +80,7 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
     const texts = [plain(title)];
     const others = { name: null, score: null, readable: false, clock: "", isoDay: "" };
     return {
-      key, path, file, title, details, players: [], teams: [], texts, ...others,
+      key, path, file, title, details, players: [], rosterTruncated: false, teams: [], texts, ...others,
       played: null, day: "", time: "", winner: null, savedBy: null, savedByTeam: null,
       forfeit: false, error: replay.error, teamSize: "", duration: "", playerNames: [],
     };
@@ -121,7 +123,8 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
     team.players.push({ id, label: display });
   }
   const teams = [blueTeam, orangeTeam, other].filter((team) => team.names.length > 0);
-  if (rawPlayers.length < replay.players.length) {
+  const rosterTruncated = rawPlayers.length < replay.players.length;
+  if (rosterTruncated) {
     teams.push({
       label: "More players",
       team: null,
@@ -145,8 +148,8 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
     isoDay: time?.toISOString().slice(0, 10) ?? "",
   };
   return {
-    key, path, file, title, name, details, players, teams, score, readable: true, ...searched,
-    played: time?.getTime() ?? null, day, time: clock, winner, savedBy, savedByTeam,
+    key, path, file, title, name, details, players, rosterTruncated, teams, score, readable: true,
+    ...searched, played: time?.getTime() ?? null, day, time: clock, winner, savedBy, savedByTeam,
     forfeit: !!replay.forfeit, error: null,
   };
 }
@@ -281,14 +284,16 @@ export function search(
   for (const [index, word] of words.entries()) {
     const general = wordTest(word);
     const match = matchTest(word, words[index - 1], words[index + 1], word === normalized);
-    tests.push((text, row) => general(text, row) || match(row));
+    const outcome = outcomeTest(word);
+    tests.push((text, row, extraWords) => general(text, row, extraWords) || match(row) || outcome(extraWords));
   }
   return rows.filter((row) => {
-    const added = extra ? plain(extra(row)) : "";
-    return row.texts.some((text) => {
-      const full = added ? `${text}\n${added}` : text;
-      return tests.every((test) => test(full, row));
-    });
+    const extraWords = extra
+      ? plain(extra(row))
+          .split(/[\s:]+/)
+          .filter(Boolean)
+      : [];
+    return row.texts.some((text) => tests.every((test) => test(text, row, extraWords)));
   });
 }
 
@@ -346,8 +351,14 @@ function matchTest(word: string, before = "", after = "", alone: boolean): (row:
     (player && row.playerNames.some((name) => name.includes(word)));
 }
 
-/** Looks at one of the texts of a row, and at its clock time and ISO day. */
-type Test = (text: string, row: Row) => boolean;
+/** Looks at one of the texts of a row, its clock time, ISO day, and outcome words. */
+type Test = (text: string, row: Row, extraWords: string[]) => boolean;
+
+/** Matches outcome words from the start so substrings like "now" don't match "unknown". */
+function outcomeTest(word: string): (extraWords: string[]) => boolean {
+  const prefix = word.replace(/(.)\.$/, "$1");
+  return (extraWords) => extraWords.some((item) => item.startsWith(prefix));
+}
 
 function wordTest(word: string): Test {
   // A short number is mostly a day or a month, and some languages put a period after it.

@@ -355,9 +355,10 @@ test("session record reflects the whole session even when search or Result filte
   await wrapper.get("input").setValue("dfh");
   expect(wrapper.findAll(".replay")).toHaveLength(1);
   expect(wrapper.get(".session .record").text()).toBe("2W · 1L");
+  expect(wrapper.get(".session small").text()).toBe("1 of 3 replays");
 });
 
-test("unknown-team viewer is not tagged You in details and Unknown outcomes are searchable", async () => {
+test("unknown-team viewer is not tagged You in details and outcome searches match from word start", async () => {
   const { wrapper, list } = start();
   const skyUnknown = { id: "a:sky", name: "Sky", team: null, is_bot: false };
   const skyBlue = { id: "a:sky", name: "Sky", team: 0, is_bot: false };
@@ -365,6 +366,22 @@ test("unknown-team viewer is not tagged You in details and Unknown outcomes are 
     readable(1, { date: "2026-12-26 21-48-00", winner: 0, players: [skyUnknown] }),
     readable(2, { date: "2026-12-26 21-35-00", winner: 0, players: [skyBlue] }),
   ]);
+
+  // Substrings inside "unknown" must not match every row when no viewer is selected.
+  for (const query of ["no", "now", "own", "know"]) {
+    await wrapper.get("input").setValue(query);
+    expect(wrapper.findAll(".replay"), query).toHaveLength(0);
+  }
+  await wrapper.get("input").setValue("");
+
+  // Win/Loss filter with No player explains choosing a viewer.
+  await wrapper.get(".filter").trigger("click");
+  await wrapper.get('dialog [aria-label="Result"]').setValue("Win");
+  expect(wrapper.get("dialog:last-child").text()).toContain("Viewing as");
+  await wrapper.get("dialog:last-child .primary").trigger("click");
+  expect(wrapper.get(".message").text()).toContain("Choose a player under Viewing as");
+  await wrapper.get(".chips button:last-child").trigger("click");
+
   await wrapper.get('[aria-label="Viewing as"]').setValue("a:sky");
   await wrapper.findAll(".replay")[0]!.trigger("click");
   expect(wrapper.get("aside").text()).toContain("Unknown team");
@@ -373,6 +390,48 @@ test("unknown-team viewer is not tagged You in details and Unknown outcomes are 
   await wrapper.get("input").setValue("unknown");
   expect(wrapper.findAll(".replay")).toHaveLength(1);
   expect(wrapper.get(".replay .result").text()).toBe("Unknown");
+});
+
+test("changing and clearing the viewer in Table updates memoized rows and keeps selection", async () => {
+  const { wrapper, list } = start();
+  const sky0 = { id: "a:sky", name: "Sky", team: 0, is_bot: false };
+  const nova1 = { id: "a:nova", name: "Nova", team: 1, is_bot: false };
+  await list([
+    readable(1, {
+      date: "2026-12-26 21-48-00",
+      blue_score: 3,
+      orange_score: 2,
+      winner: 0,
+      players: [sky0, nova1],
+    }),
+    readable(2, {
+      date: "2026-12-26 19-00-00",
+      blue_score: 1,
+      orange_score: 4,
+      winner: 1,
+      players: [sky0, nova1],
+    }),
+  ]);
+  await wrapper.get(".switch button:last-child").trigger("click");
+  await wrapper.findAll(".table .replay")[0]!.trigger("click");
+  expect(wrapper.findAll(".table .replay .result").map((el) => el.text())).toEqual([
+    "Unknown", "Unknown",
+  ]);
+
+  const selector = wrapper.get('[aria-label="Viewing as"]');
+  await selector.setValue("a:sky");
+  expect(wrapper.findAll(".table .replay .result").map((el) => el.text())).toEqual(["Win", "Loss"]);
+  expect(wrapper.get("aside .stadium").text()).toContain("Blue · You");
+
+  await selector.setValue("a:nova");
+  expect(wrapper.findAll(".table .replay .result").map((el) => el.text())).toEqual(["Loss", "Win"]);
+  expect(wrapper.get("aside .stadium").text()).toContain("Orange · You");
+
+  await selector.setValue("");
+  expect(wrapper.findAll(".table .replay .result").map((el) => el.text())).toEqual([
+    "Unknown", "Unknown",
+  ]);
+  expect(wrapper.get("aside .stadium").text()).not.toContain("You");
 });
 
 test("shows Blue, Orange and unassigned players in groups, keeping unnamed slots", async () => {

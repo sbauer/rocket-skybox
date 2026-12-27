@@ -66,18 +66,25 @@ export function playersIn(rows: Row[]): ViewerOption[] {
     );
   const counts = new Map<string, number>();
   for (const item of ranked) counts.set(item.name, (counts.get(item.name) ?? 0) + 1);
-  const seenNames = new Map<string, number>();
+  const usedLabels = new Set(ranked.map((item) => item.name));
+  const nextIndex = new Map<string, number>();
   return ranked.map((item) => {
     if ((counts.get(item.name) ?? 0) <= 1) return { ...item, label: item.name };
-    const index = (seenNames.get(item.name) ?? 0) + 1;
-    seenNames.set(item.name, index);
-    return { ...item, label: `${item.name} (${index})` };
+    let index = (nextIndex.get(item.name) ?? 0) + 1;
+    let label = `${item.name} (${index})`;
+    while (usedLabels.has(label)) {
+      index += 1;
+      label = `${item.name} (${index})`;
+    }
+    nextIndex.set(item.name, index);
+    usedLabels.add(label);
+    return { ...item, label };
   });
 }
 
 /**
  * Derives the viewer's team and win/loss outcome for one replay.
- * Missing, ambiguous or undated/undecided matches stay unknown rather than loss.
+ * Missing, ambiguous, truncated or undecided matches stay unknown rather than loss.
  */
 export function perspective(row: Row, viewer: string): MatchPerspective {
   if (!row.readable || !viewer) return { side: null, outcome: null, label: "" };
@@ -88,6 +95,7 @@ export function perspective(row: Row, viewer: string): MatchPerspective {
     const label = outcome === "win" ? "Saver: win" : outcome === "loss" ? "Saver: loss" : "";
     return { side, outcome, label };
   }
+  if (row.rosterTruncated) return { side: null, outcome: null, label: "" };
   const matches = row.players.filter((player) => !player.bot && player.id === viewer);
   if (matches.length === 0) return { side: null, outcome: null, label: "" };
   const teams = new Set<Team>();

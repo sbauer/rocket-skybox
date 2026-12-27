@@ -100,6 +100,29 @@ test("playersIn keeps saver matching ambiguous with ID-less namesakes and orders
   expect(reversedOrder.map((option) => [option.id, option.label])).toEqual(
     firstOrder.map((option) => [option.id, option.label]),
   );
+
+  // Generated disambiguation labels never collide with an existing player's real name.
+  const realAlex1 = player({ id: "a:003", name: "Alex (1)", team: 1 });
+  const collided = playersIn([row({ players: [alexA, alexB, realAlex1] })]);
+  expect(collided.map((option) => [option.id, option.label])).toEqual([
+    ["a:001", "Alex (2)"],
+    ["a:002", "Alex (3)"],
+    ["a:003", "Alex (1)"],
+  ]);
+});
+
+test("truncated damaged rosters stay unknown for player perspectives", () => {
+  const sky = player({ id: "a:sky", name: "Sky", team: 0 });
+  const padding = Array.from({ length: 32 }, (_, i) =>
+    player({ id: `a:p${i}`, name: `Pilot${i}`, team: i % 2 }),
+  );
+  const conflictAfterCap = player({ id: "a:sky", name: "Sky", team: 1 });
+  const damaged = row({
+    winner: 0,
+    players: [sky, ...padding, conflictAfterCap],
+  });
+  expect(damaged.rosterTruncated).toBe(true);
+  expect(perspective(damaged, "a:sky")).toEqual({ side: null, outcome: null, label: "" });
 });
 
 test("perspective derives Blue and Orange outcomes without trusting roster order or saver", () => {

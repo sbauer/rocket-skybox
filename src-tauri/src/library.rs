@@ -31,8 +31,8 @@ struct Listed {
     /// How many lists were started. Only the last one may become the current list, so
     /// that a slow list of the folder before can't replace the one of a new folder.
     started: u64,
-    /// Fallback per-session secret when the config folder is not writable.
-    fallback_secret: Option<[u8; 32]>,
+    /// Secret cached for this app session so player keys stay stable across refreshes.
+    secret: Option<[u8; 32]>,
 }
 
 /// The app's settings, in a file in its configuration folder.
@@ -256,30 +256,71 @@ fn opaque_key(prefix: &str, secret: &[u8; 32], parts: &[&[u8]]) -> String {
     key
 }
 
-/// Reads or creates a per-installation 32-byte secret beside `settings.json`.
-/// Falls back to an in-memory per-session secret if `settings` is not an absolute
-/// path or the directory is not writable.
+/// Reads or creates a per-installation 32-byte secret beside `settings.json`,
+/// caching the chosen secret for the session so player keys stay stable across refreshes.
 fn load_or_create_secret(settings: &Path, library: &Library) -> [u8; 32] {
-    if settings.is_absolute()
-        && let Some(secret) = persisted_secret(&settings.with_file_name("player-key.secret"))
-    {
+    if let Some(secret) = library.listed().secret {
         return secret;
     }
+    let resolved = if settings.is_absolute() {
+        persisted_secret(&settings.with_file_name("player-key.secret"))
+    } else {
+        None
+    };
     let mut listed = library.listed();
-    *listed.fallback_secret.get_or_insert_with(random_secret)
+    *listed
+        .secret
+        .get_or_insert_with(|| resolved.unwrap_or_else(random_secret))
 }
 
 fn persisted_secret(path: &Path) -> Option<[u8; 32]> {
-    if let Some(existing) = read_secret(path) {
-        return Some(existing);
+    let mut replace = false;
+    match fs::read(path) {
+        Ok(bytes) => match bytes.try_into() {
+            Ok(secret) => return Some(secret),
+            // Repair an empty or short file left by an interrupted write.
+            Err(_) => replace = true,
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        // Do not overwrite an existing file on permission or I/O errors.
+        Err(_) => return None,
     }
-    let secret = random_secret();
+    // Never persist a weak fallback secret if the OS RNG fails.
+    let secret = os_random_bytes().ok()?;
     let parent = path.parent()?;
     fs::create_dir_all(parent).ok()?;
-    match create_secret_file(path, &secret) {
-        Ok(()) => Some(secret),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => read_secret(path),
-        Err(_) => None,
+    let temp = write_secret_beside(path, &secret).ok()?;
+    if replace {
+        return match fs::rename(&temp, path) {
+            Ok(()) => Some(secret),
+            Err(_) => {
+                let _ = fs::remove_file(&temp);
+                None
+            }
+        };
+    }
+    let published = fs::hard_link(&temp, path);
+    match published {
+        Ok(()) => {
+            let _ = fs::remove_file(&temp);
+            Some(secret)
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(&temp);
+            read_secret(path)
+        }
+        // Filesystems without hard links fall back to an atomic rename.
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => match fs::rename(&temp, path) {
+            Ok(()) => Some(secret),
+            Err(_) => {
+                let _ = fs::remove_file(&temp);
+                None
+            }
+        },
+        Err(_) => {
+            let _ = fs::remove_file(&temp);
+            None
+        }
     }
 }
 
@@ -288,21 +329,31 @@ fn read_secret(path: &Path) -> Option<[u8; 32]> {
     bytes.try_into().ok()
 }
 
-fn create_secret_file(path: &Path, secret: &[u8; 32]) -> io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
+fn write_secret_beside(file: &Path, secret: &[u8; 32]) -> io::Result<PathBuf> {
+    loop {
+        let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+        let new = file.with_extension(format!("{}-{}.new", process::id(), now.as_nanos()));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        match options.open(&new) {
+            Ok(mut created) => {
+                let written = created.write_all(secret).and_then(|()| created.sync_all());
+                drop(created);
+                if let Err(error) = written {
+                    let _ = fs::remove_file(&new);
+                    return Err(error);
+                }
+                return Ok(new);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
     }
-    let mut file = options.open(path)?;
-    if let Err(error) = file.write_all(secret) {
-        drop(file);
-        let _ = fs::remove_file(path);
-        return Err(error);
-    }
-    Ok(())
 }
 
 fn random_secret() -> [u8; 32] {
@@ -597,7 +648,19 @@ fn parse(json: &[u8], secret: &[u8; 32]) -> Result<Replays, ListError> {
     struct Version {
         schema_version: u64,
     }
-    let invalid = |error| ListError::other(format!("The replay list is not valid: {error}"));
+    // Omit serde value excerpts so malformed account/online IDs never leak to the window.
+    let invalid = |error: serde_json::Error| {
+        let message = error.to_string();
+        if message.contains("missing field") {
+            ListError::other(format!("The replay list is not valid: {message}"))
+        } else {
+            ListError::other(format!(
+                "The replay list is not valid (line {}, column {})",
+                error.line(),
+                error.column()
+            ))
+        }
+    };
     // First, because the rest can look different in another version.
     let Version { schema_version } = serde_json::from_slice(json).map_err(invalid)?;
     if schema_version != SCHEMA_VERSION {
@@ -774,6 +837,129 @@ mod tests {
         assert_ne!(id_a, id_b);
         fs::remove_dir_all(folder_a).unwrap();
         fs::remove_dir_all(folder_b).unwrap();
+    }
+
+    #[test]
+    fn secret_file_recovers_from_empty_or_short_file_and_handles_concurrent_creation() {
+        let mut input: serde_json::Value = serde_json::from_str(READABLE).unwrap();
+        input["players"][0]["epic_account_id"] = "epic-recover".into();
+        let payload = json(1, &input.to_string());
+
+        let folder = test_folder("secret recover");
+        let settings = folder.join("settings.json");
+        let secret_path = folder.join("player-key.secret");
+
+        // Concurrent initial loads converge on one persisted secret.
+        let mut keys = Vec::new();
+        thread::scope(|scope| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    let payload = payload.clone();
+                    let settings = settings.clone();
+                    scope.spawn(move || {
+                        Library::default()
+                            .list(&settings, |_| Ok(payload))
+                            .unwrap()
+                            .replays[0]
+                            .players[0]
+                            .id
+                            .clone()
+                            .unwrap()
+                    })
+                })
+                .collect();
+            for handle in handles {
+                keys.push(handle.join().unwrap());
+            }
+        });
+        assert!(keys.iter().all(|key| key == &keys[0]));
+        assert_eq!(fs::read(&secret_path).unwrap().len(), 32);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&secret_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Empty or truncated files left by an interrupted write are repaired atomically.
+        for damaged in [&b""[..], &b"short"[..]] {
+            fs::write(&secret_path, damaged).unwrap();
+            let first = Library::default()
+                .list(&settings, |_| Ok(payload.clone()))
+                .unwrap();
+            let second = Library::default()
+                .list(&settings, |_| Ok(payload.clone()))
+                .unwrap();
+            assert_eq!(fs::read(&secret_path).unwrap().len(), 32);
+            assert_eq!(
+                first.replays[0].players[0].id,
+                second.replays[0].players[0].id
+            );
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn unwritable_secret_path_falls_back_to_session_secret_without_overwriting() {
+        let mut input: serde_json::Value = serde_json::from_str(READABLE).unwrap();
+        input["players"][0]["epic_account_id"] = "epic-fallback".into();
+        let payload = json(1, &input.to_string());
+
+        let folder = test_folder("secret unwritable");
+        // A directory in place of `player-key.secret` causes an I/O error rather than NotFound;
+        // it must not be replaced, and keys must stay stable within the session.
+        let secret_dir = folder.join("player-key.secret");
+        fs::create_dir(&secret_dir).unwrap();
+        let settings = folder.join("settings.json");
+        let library = Library::default();
+        let first = library
+            .list(&settings, |_| Ok(payload.clone()))
+            .unwrap()
+            .replays[0]
+            .players[0]
+            .id
+            .clone();
+        let second = library.list(&settings, |_| Ok(payload)).unwrap().replays[0].players[0]
+            .id
+            .clone();
+        assert!(first.as_deref().unwrap().starts_with("a:"));
+        assert_eq!(first, second);
+        assert!(secret_dir.is_dir());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn same_online_id_on_different_platforms_stays_distinct() {
+        let mut replay: serde_json::Value = serde_json::from_str(READABLE).unwrap();
+        replay["players"] = serde_json::json!([
+            {"name":"Alex","team":0,"score":null,"goals":null,"assists":null,"saves":null,"shots":null,"is_bot":false,"platform":"OnlinePlatform_Steam","online_id":"12345","epic_account_id":null},
+            {"name":"Alex","team":1,"score":null,"goals":null,"assists":null,"saves":null,"shots":null,"is_bot":false,"platform":"OnlinePlatform_PS4","online_id":"12345","epic_account_id":null}
+        ]);
+        let parsed = parse(&json(1, &replay.to_string()), &TEST_SECRET).unwrap();
+        assert_ne!(
+            parsed.replays[0].players[0].id,
+            parsed.replays[0].players[1].id
+        );
+    }
+
+    #[test]
+    fn malformed_account_fields_never_appear_in_parse_error() {
+        for (field, bad_value) in [
+            ("online_id", serde_json::json!(76561198000000123_u64)),
+            ("epic_account_id", serde_json::json!(9876543210123_u64)),
+            ("platform", serde_json::json!(112233445566_u64)),
+        ] {
+            let mut replay: serde_json::Value = serde_json::from_str(READABLE).unwrap();
+            replay["players"][0][field] = bad_value.clone();
+            let error = parse(&json(1, &replay.to_string()), &TEST_SECRET).unwrap_err();
+            assert!(error.message.contains("not valid"), "{}", error.message);
+            assert!(
+                !error.message.contains(&bad_value.to_string()),
+                "{bad_value} leaked in {}",
+                error.message
+            );
+        }
     }
 
     #[test]

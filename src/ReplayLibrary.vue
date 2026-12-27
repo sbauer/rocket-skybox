@@ -83,6 +83,7 @@ const visible = computed(() => {
   const filtered = groups.value
     .map((full) => ({
       rows: full.filter((row) => matches.has(row)),
+      total: full.length,
       record: sessionSummary(full, viewer.value, views.value),
     }))
     .filter(({ rows }) => rows.length);
@@ -150,7 +151,7 @@ const tabStop = computed(() => {
 });
 
 // Selection and focus only change the groups containing the old and new rows.
-function groupState(group: { rows: Row[]; record: string }) {
+function groupState(group: { rows: Row[]; total: number; record: string }) {
   const currentKey = marked.value;
   const tabKey = tabStop.value;
   return [group, viewer.value, cards.value, playing, busy,
@@ -225,6 +226,10 @@ onUnmounted(() => removeEventListener("keydown", shortcut));
 
 watch([query, mode, size, result, oldest, layout], () => {
   if (list.value) list.value.scrollTop = 0;
+}, { flush: "post" });
+
+watch(viewer, () => {
+  if (result.value && list.value) list.value.scrollTop = 0;
 }, { flush: "post" });
 
 let loads = 0;
@@ -350,15 +355,16 @@ function followClick(event: MouseEvent) {
       </div>
       <div v-if="rows.length && !playing" class="perspective">
         <label>Viewing as
-          <select v-model="viewer" aria-label="Viewing as">
+          <select v-model="viewer" aria-label="Viewing as"
+            :aria-describedby="!viewer || viewer === SAVER_VIEWER ? 'viewer-hint' : undefined">
             <option value="">No player</option>
             <option value="saver">Replay saver</option>
             <option v-if="missingViewer" :value="viewer">{{ missingViewer }} (not in folder)</option>
             <option v-for="player in viewers" :key="player.id" :value="player.id">{{ player.label }}</option>
           </select>
         </label>
-        <span v-if="!viewer" class="hint">Choose a player to see your results.</span>
-        <span v-else-if="viewer === SAVER_VIEWER" class="hint">Showing the result for who saved each replay.</span>
+        <span v-if="!viewer" id="viewer-hint" class="hint">Choose a player to see your results.</span>
+        <span v-else-if="viewer === SAVER_VIEWER" id="viewer-hint" class="hint">Showing the result for who saved each replay.</span>
       </div>
       <div v-if="active.length || query" class="chips">
         <button v-if="mode" tabindex="0" @click="mode = ''"><bdi>{{ mode }}</bdi><Icon name="close" /></button>
@@ -377,7 +383,13 @@ function followClick(event: MouseEvent) {
             <h2>{{ sessionLabel(group.rows) }}</h2>
             <span class="tally">
               <strong v-if="group.record" class="record">{{ group.record }}</strong>
-              <small>{{ group.rows.length }} {{ group.rows.length === 1 ? "replay" : "replays" }}</small>
+              <small>
+                {{
+                  group.rows.length < group.total
+                    ? `${group.rows.length} of ${group.total} ${group.total === 1 ? "replay" : "replays"}`
+                    : `${group.rows.length} ${group.rows.length === 1 ? "replay" : "replays"}`
+                }}
+              </small>
             </span>
           </li>
           <li v-for="row in group.rows" :key="row.key" :class="{ single: group.rows.length === 1 }">
@@ -435,7 +447,10 @@ function followClick(event: MouseEvent) {
       </div>
       <div v-else-if="library" class="message">
         <h2>Nothing found</h2>
-        <p>No replay matches this search and filters.</p>
+        <p v-if="!viewer && (result === 'Win' || result === 'Loss')">
+          Choose a player under Viewing as to filter by wins or losses.
+        </p>
+        <p v-else>No replay matches this search and filters.</p>
         <button tabindex="0" @click="clear">Clear all</button>
       </div>
       <footer>
@@ -500,6 +515,9 @@ function followClick(event: MouseEvent) {
       <option value="Loss">Loss</option>
       <option value="Unknown">Unknown</option>
     </select></label>
+    <p v-if="!viewer && (result === 'Win' || result === 'Loss')">
+      Choose a player under Viewing as to match wins or losses.
+    </p>
     <div class="buttons">
       <button tabindex="0" @click="clear">Clear all</button>
       <button tabindex="0" class="primary" @click="filters?.close()">
