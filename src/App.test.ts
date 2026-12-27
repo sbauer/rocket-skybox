@@ -5,12 +5,14 @@ import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { afterEach, expect, test } from "vitest";
 import App from "./App.vue";
 import type { LibraryReplay } from "./library";
+import { unknownMatch } from "../tests/library";
 
 enableAutoUnmount(afterEach);
 afterEach(clearMocks);
 afterEach(() => localStorage.clear());
 
 const listed: LibraryReplay = {
+  ...unknownMatch,
   position: 1,
   path: "/d/a.replay",
   file: "a.replay",

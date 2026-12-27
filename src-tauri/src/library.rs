@@ -58,10 +58,32 @@ struct Replay {
     date: Option<String>,
     map: Option<String>,
     match_type: Option<String>,
+    team_size: Option<i32>,
+    length_seconds: Option<i32>,
     blue_score: Option<i64>,
     blue_score_derived: bool,
     orange_score: Option<i64>,
     orange_score_derived: bool,
+    winner: Option<i32>,
+    winner_derived: bool,
+    forfeit: Option<bool>,
+    saved_by: Option<String>,
+    saved_by_team: Option<i32>,
+    saved_by_team_derived: bool,
+    players: Vec<Player>,
+}
+
+// Platform and account identifiers are not part of the window's library.
+#[derive(Debug, Serialize, Deserialize)]
+struct Player {
+    name: Option<String>,
+    team: Option<i32>,
+    score: Option<i32>,
+    goals: Option<i32>,
+    assists: Option<i32>,
+    saves: Option<i32>,
+    shots: Option<i32>,
+    is_bot: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -331,15 +353,44 @@ mod tests {
         "modified": "2026-12-20T21:14:00Z", "status": "ok", "error": null,
         "name": null, "date": "2026-12-20 21-14-00", "map": "street_p",
         "match_type": "Online", "blue_score": 2, "blue_score_derived": false,
-        "orange_score": 0, "orange_score_derived": true
+        "orange_score": 0, "orange_score_derived": true,
+        "team_size": 1, "length_seconds": 321, "winner": 0, "winner_derived": true,
+        "forfeit": false, "saved_by": "Nova", "saved_by_team": 0, "saved_by_team_derived": true,
+        "players": [
+            {"name":"Nova","team":0,"score":260,"goals":2,"assists":0,"saves":1,"shots":4,"is_bot":false},
+            {"name":"Comet","team":1,"score":null,"goals":0,"assists":null,"saves":0,"shots":1,"is_bot":true}
+        ]
     }"#;
 
     #[test]
-    fn results_have_the_same_fields_as_the_list() {
-        let result = serde_json::to_value(parse(&json(1, READABLE)).unwrap()).unwrap();
+    fn results_keep_the_match_fields_but_not_player_identifiers() {
         let replay: serde_json::Value = serde_json::from_str(READABLE).unwrap();
         let expected = serde_json::json!({ "directory": "/d", "replays": [replay] });
+        let mut input = replay.clone();
+        input["players"][0]["platform"] = "OnlinePlatform_Steam".into();
+        input["players"][0]["online_id"] = "123".into();
+        input["players"][0]["epic_account_id"] = "example".into();
+        let result = serde_json::to_value(parse(&json(1, &input.to_string())).unwrap()).unwrap();
         assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn unknown_match_fields_stay_unknown() {
+        let mut replay: serde_json::Value = serde_json::from_str(READABLE).unwrap();
+        for field in [
+            "team_size",
+            "length_seconds",
+            "winner",
+            "forfeit",
+            "saved_by_team",
+        ] {
+            replay[field] = serde_json::Value::Null;
+        }
+        replay["winner_derived"] = false.into();
+        replay["saved_by_team_derived"] = false.into();
+        replay["players"] = serde_json::json!([]);
+        let result = parse(&json(1, &replay.to_string())).unwrap();
+        assert_eq!(serde_json::to_value(&result.replays[0]).unwrap(), replay);
     }
 
     #[test]
@@ -543,6 +594,9 @@ mod tests {
         assert_eq!(replays.len(), 1);
         let replay = &replays[0];
         assert!(matches!(replay.status, Status::Unreadable));
+        assert!(replay.players.is_empty());
+        assert_eq!(replay.winner, None);
+        assert_eq!(replay.forfeit, None);
         assert_eq!(replay.file, "kaputt ü.replay");
         assert_eq!(Path::new(&replay.path), second.join("kaputt ü.replay"));
         assert!(replay.error.as_ref().unwrap().contains("header data"));

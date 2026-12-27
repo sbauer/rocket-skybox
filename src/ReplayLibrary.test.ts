@@ -3,6 +3,7 @@ import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { afterEach, expect, test } from "vitest";
 import type { LibraryReplay } from "./library";
 import ReplayLibrary from "./ReplayLibrary.vue";
+import { unknownMatch } from "../tests/library";
 
 enableAutoUnmount(afterEach);
 afterEach(clearMocks);
@@ -12,6 +13,7 @@ const HOSTILE = "<img src=x onerror=alert(1)>";
 function readable(position: number, fields: object = {}): LibraryReplay {
   const file = `${position}.replay`;
   return {
+    ...unknownMatch,
     position,
     path: `/d/${file}`,
     file,
@@ -32,6 +34,7 @@ function readable(position: number, fields: object = {}): LibraryReplay {
 
 function unreadable(position: number, file: string): LibraryReplay {
   return {
+    ...unknownMatch,
     position,
     path: `/d/${file}`,
     file,
@@ -122,6 +125,28 @@ test("shows hostile texts only as text", async () => {
   await calls.at(-1)!.fail({ kind: "folder", message: HOSTILE });
   expect(wrapper.get(".message").text()).toContain(HOSTILE);
   expect(wrapper.find("img").exists()).toBe(false);
+});
+
+test("searches both rosters and shows the saver's result only when known", async () => {
+  const { wrapper, list, calls } = start();
+  const match = {
+    team_size: 2, length_seconds: 369, forfeit: true, winner: 1, saved_by: "Nova",
+    players: [
+      { name: "Nova", team: 1, is_bot: false },
+      { name: HOSTILE, team: 0, is_bot: true },
+    ],
+  };
+  await list([readable(1, { ...match, saved_by_team: 1 }), readable(2, match)]);
+  expect(wrapper.find("img").exists()).toBe(false);
+  expect(wrapper.findAll(".replay")[1]!.text()).not.toContain("Saver:");
+  await wrapper.get("input").setValue("nova img 2v2 6:09 win forfeit");
+  expect(wrapper.findAll(".replay")).toHaveLength(1);
+  const row = wrapper.get(".replay");
+  expect(row.text()).toContain("2v2 · ~6:09 · Saver: win · Forfeit");
+  expect(row.text()).toContain(`${HOSTILE} (bot)`);
+  await row.trigger("click");
+  expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/1.replay" }]]);
+  expect(calls).toHaveLength(1);
 });
 
 test("an unreadable replay stays in the list and can be tried", async () => {

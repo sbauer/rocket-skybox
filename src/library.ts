@@ -20,7 +20,7 @@ interface ReplayFile {
   /** Counts from 1, and is unique in this list. It can change with every list. */
   position: number;
   /**
-   * The full path, which `openListedReplay` takes. It stays the same in every list.
+   * The current full path, which `openListedReplay` takes.
    * Characters that are not Unicode are U+FFFD in it, so in rare cases two replays
    * have the same path.
    */
@@ -29,6 +29,17 @@ interface ReplayFile {
   file: string;
   /** When the file was changed, such as `2026-12-20T21:14:00Z`, or null if that is unknown. */
   modified: string | null;
+}
+
+export interface LibraryPlayer {
+  name: string | null;
+  team: number | null;
+  score: number | null;
+  goals: number | null;
+  assists: number | null;
+  saves: number | null;
+  shots: number | null;
+  is_bot: boolean | null;
 }
 
 /** What the replay doesn't say is null, which is not the same as empty text or 0. */
@@ -42,11 +53,23 @@ export interface ReadableReplay extends ReplayFile {
   /** The game's internal name, such as `street_p`. */
   map: string | null;
   match_type: string | null;
+  team_size: number | null;
+  /** Estimated match length, including time skipped in playback. */
+  length_seconds: number | null;
   blue_score: number | null;
   /** Whether the score was worked out from the goals or the other score, not recorded. */
   blue_score_derived: boolean;
   orange_score: number | null;
   orange_score_derived: boolean;
+  /** Blue is 0, Orange is 1. No winner and unknown winner are both null. */
+  winner: 0 | 1 | null;
+  winner_derived: boolean;
+  forfeit: boolean | null;
+  /** The player who saved the replay, not necessarily the viewer. */
+  saved_by: string | null;
+  saved_by_team: 0 | 1 | null;
+  saved_by_team_derived: boolean;
+  players: LibraryPlayer[];
 }
 
 export interface UnreadableReplay extends ReplayFile {
@@ -57,10 +80,19 @@ export interface UnreadableReplay extends ReplayFile {
   date: null;
   map: null;
   match_type: null;
+  team_size: null;
+  length_seconds: null;
   blue_score: null;
   blue_score_derived: false;
   orange_score: null;
   orange_score_derived: false;
+  winner: null;
+  winner_derived: false;
+  forfeit: null;
+  saved_by: null;
+  saved_by_team: null;
+  saved_by_team_derived: false;
+  players: [];
 }
 
 /** What `listReplays` throws. */

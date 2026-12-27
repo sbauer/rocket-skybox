@@ -1,9 +1,11 @@
 import { expect, test, vi } from "vitest";
 import type { LibraryReplay, ReadableReplay } from "./library";
 import { parseDate, search, toRow, toRows } from "./replays";
+import { unknownMatch } from "../tests/library";
 
 function replay(fields: Partial<ReadableReplay> = {}): LibraryReplay {
   return {
+    ...unknownMatch,
     position: 1,
     path: "/d/a.replay",
     file: "a.replay",
@@ -80,6 +82,7 @@ const rows = [
   row({ position: 3, map: "New_Arena_P", date: "2015-09-28:20-01" }),
   toRow({
     ...replay(),
+    ...unknownMatch,
     position: 4,
     file: "Broken.replay",
     status: "unreadable",

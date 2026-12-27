@@ -16,6 +16,8 @@ export interface Row {
   name: string | null;
   /** Date and mode, as far as they are known. */
   details: string[];
+  match: string[];
+  players: string[];
   score: { blue: string; orange: string } | null;
   readable: boolean;
   /**
@@ -50,7 +52,7 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
     const details = ["Can't be read"];
     const texts = [plain(title)];
     const others = { name: null, score: null, readable: false, clock: "", isoDay: "" };
-    return { key, path, file, title, details, texts, ...others };
+    return { key, path, file, title, details, match: [], players: [], texts, ...others };
   }
   const map = known(replay.map);
   const title = map === null ? "Unknown map" : mapName(map);
@@ -63,6 +65,16 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
   // Formatted at once, some web views put an "at" between them.
   const shownDate = clock === "" ? day : `${day}, ${clock}`;
   const details = mode === null ? [shownDate] : [shownDate, mode];
+  const match: string[] = [];
+  const { team_size: size, length_seconds: seconds, winner, saved_by_team: saver } = replay;
+  if (size !== null && size > 0) match.push(`${size}v${size}`);
+  if (seconds !== null) match.push(`~${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`);
+  if (winner !== null && saver !== null) match.push(winner === saver ? "Saver: win" : "Saver: loss");
+  if (replay.forfeit) match.push("Forfeit");
+  const players = replay.players.flatMap((player) => {
+    const name = known(player.name);
+    return name ? [player.is_bot ? `${name} (bot)` : name] : [];
+  });
   const { blue_score: blue, orange_score: orange } = replay;
   const score =
     blue === null && orange === null
@@ -70,13 +82,13 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
       : { blue: String(blue ?? "?"), orange: String(orange ?? "?") };
   // With the long form, "December" finds a replay too.
   const days = time === null ? [day] : [day, formatLongDay(time, locale)];
-  const others = [title, name, mode].map((text) => plain(text ?? ""));
+  const others = [title, name, mode, ...match, ...players].map((text) => plain(text ?? ""));
   const searched = {
     texts: days.map((day) => [...others, plain(day)].join("\n")),
     clock: plain(clock),
     isoDay: time?.toISOString().slice(0, 10) ?? "",
   };
-  return { key, path, file, title, name, details, score, readable: true, ...searched };
+  return { key, path, file, title, name, details, match, players, score, readable: true, ...searched };
 }
 
 /** Returns null for a text without anything to show. */
