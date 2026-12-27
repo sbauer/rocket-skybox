@@ -6,13 +6,15 @@
 
 A desktop app to watch Rocket League replays in 2D and 3D.
 
-The app lists the replays in the game's replay folder, newest first. If it doesn't find the folder, or you keep your replays elsewhere, pick it with **Choose folder...**. The app remembers it. Select **Refresh** after saving a new replay.
+The app opens on **Sessions** with no replay selected. A break of an hour or more between games starts a new session. Switch to **Table** for a compact list. Search and filters work across both views without splitting sessions.
+
+If Skybox can't find the game's replay folder, or you keep replays elsewhere, use **Settings → Replay library → Choose folder...**. The app remembers the folder. Select **Refresh** after saving a new replay.
 
 Search by map, date, mode, replay name or player. When recorded, the list also shows team size, estimated length, forfeits and the result for the player who saved the replay, not necessarily you. Try `2v2 win` or `forfeit` to narrow the list.
 
-Select a replay to watch it, or open any other `.replay` file with **Open replay...** or by dragging it onto the window. The match starts right away. Press `V` or the **3D** button to switch between 2D and 3D, the space bar to pause, and the arrow keys to go back or forward 5 seconds. Hold the pointer over a control to see its key.
+Select a replay to see its details, then choose **Play replay**. Double-click or press Enter to play directly. You can also open any `.replay` file with **Open replay...** or by dragging it onto the window. Press `V` or the **3D** button to switch between 2D and 3D, the space bar to pause, and the arrow keys to go back or forward 5 seconds. Hold the pointer over a control to see its key.
 
-**Hide list**, or `Ctrl+B` (`Cmd+B` on macOS), gives the match the whole width. In the list, the up and down arrow keys move between the replays, and Enter opens one. The app remembers the size and position of its window, and whether the list is hidden.
+During playback, **Hide list**, or `Ctrl+B` (`Cmd+B` on macOS), gives the match the whole width. Press `Esc` or choose **Library** to return to browsing. The app remembers the window size and position and whether the playback list is hidden.
 
 The app is at an early stage. You can [try a test build](#try-a-test-build) or [build it yourself](#build-it-yourself). The [plan](https://github.com/sbauer/rocket-skybox/issues/1) shows what comes next.
 

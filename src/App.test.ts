@@ -37,7 +37,7 @@ async function versionLine(handler: () => unknown) {
   }, { shouldMockEvents: true });
   const wrapper = mount(App);
   await flushPromises();
-  return wrapper.get("main [role=status]");
+  return wrapper.get(".version");
 }
 
 /** One use of the button, one dropped file, or one click in the list. The test says what the app answers, and when. */
@@ -81,7 +81,8 @@ async function start(system = "macos", replays = [listed]) {
   const row = wrapper.get<HTMLElement>("li button");
   async function open(from = button): Promise<Opening> {
     const before = openings.length;
-    await from.trigger("click");
+    if (from.classes().includes("replay")) await from.trigger("keydown", { key: "Enter" });
+    else await from.trigger("click");
     expect(openings).toHaveLength(before + 1);
     return openings[before]!;
   }
@@ -183,9 +184,16 @@ test("a late loading message doesn't hide the match", async () => {
   expect(wrapper.find("iframe").exists()).toBe(true);
 });
 
-test("a click in the list opens that replay", async () => {
-  const { wrapper, row, open } = await start();
-  const opening = await open(row);
+test("launch and focus select nothing; a click shows details and only Play opens the match", async () => {
+  const { wrapper, row, open, openings } = await start();
+  row.element.focus();
+  await flushPromises();
+  expect(wrapper.get(".switch button").attributes("aria-pressed")).toBe("true");
+  expect(wrapper.find("aside, main, iframe, [aria-current=true]").exists()).toBe(false);
+  await row.trigger("click");
+  expect(wrapper.get("aside").text()).toContain("<b>Final</b>");
+  expect(openings).toHaveLength(0);
+  const opening = await open(wrapper.get("aside .primary"));
   expect(wrapper.get("main [role=status]").text()).toBe("Loading <b>Final</b>");
   expect(row.attributes("aria-current")).toBe("true");
 
@@ -288,9 +296,10 @@ async function pressShortcut(data: unknown = "toggle-list") {
   await flushPromises();
 }
 
-test("the list hides and shows, and the app remembers it", async () => {
-  const { wrapper, row } = await start();
-  const button = wrapper.get("header button");
+test("hiding the list applies only during playback, even after relaunch", async () => {
+  const { wrapper, row, open } = await start();
+  await (await open(row)).finish(null);
+  const button = wrapper.get(".toggle");
   const list = wrapper.get<HTMLElement>(".library");
   expect(button.text()).toBe("Hide list");
   await wrapper.get("input").setValue("sovereign");
@@ -311,8 +320,13 @@ test("the list hides and shows, and the app remembers it", async () => {
   await pressShortcut();
   wrapper.unmount();
   const next = await start();
+  expect(next.wrapper.get(".library").isVisible()).toBe(true);
+  expect(next.wrapper.find("aside, iframe, [aria-current=true]").exists()).toBe(false);
+  await pressShortcut();
+  expect(next.wrapper.get(".library").isVisible()).toBe(true);
+  await (await next.open(next.row)).finish(null);
   expect(next.wrapper.get(".library").isVisible()).toBe(false);
-  expect(next.wrapper.get("header button").text()).toBe("Show list");
+  expect(next.wrapper.get(".toggle").text()).toBe("Show list");
   await pressShortcut();
   next.wrapper.unmount();
   expect((await start()).wrapper.get(".library").isVisible()).toBe(true);
@@ -320,13 +334,8 @@ test("the list hides and shows, and the app remembers it", async () => {
 
 test("hiding the list keeps the focus where it can be used", async () => {
   const { wrapper, row, open } = await start();
-  const button = wrapper.get<HTMLElement>("header button");
-  row.element.focus();
-  await pressShortcut();
-  expect(document.activeElement).toBe(button.element);
-  await pressShortcut();
-
   await (await open(row)).finish(null);
+  const button = wrapper.get<HTMLElement>(".toggle");
   const frame = wrapper.get("iframe").element;
   // The keys of the match go on working after the shortcut and after the mouse.
   await pressShortcut();
@@ -343,6 +352,25 @@ test("hiding the list keeps the focus where it can be used", async () => {
   wrapper.get<HTMLElement>("input").element.focus();
   await pressShortcut();
   expect(document.activeElement).toBe(frame);
+});
+
+test("Escape from the playing frame restores Table, search, details and keyboard focus", async () => {
+  const { wrapper, row, open } = await start();
+  await wrapper.get(".switch button:last-child").trigger("click");
+  await wrapper.get("input").setValue("sovereign");
+  await (await open(row)).finish(null);
+  await pressShortcut();
+  await pressShortcut("return-to-library");
+  // The test webview doesn't load the custom match: protocol.
+  const frame = wrapper.get<HTMLIFrameElement>("iframe").element;
+  Object.defineProperty(frame, "contentWindow", { value: window });
+  dispatchEvent(new MessageEvent("message", { data: "return-to-library", source: window }));
+  await flushPromises();
+  expect(wrapper.find("iframe").exists()).toBe(false);
+  expect(wrapper.get(".library").isVisible()).toBe(true);
+  expect(wrapper.get(".table .replay").element).toBe(document.activeElement);
+  expect(wrapper.get("aside").text()).toContain("Final");
+  expect(wrapper.get("input").element.value).toBe("sovereign");
 });
 
 test("only the mounted window opens a dropped file", async () => {

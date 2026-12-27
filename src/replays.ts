@@ -16,6 +16,12 @@ export interface Row {
   name: string | null;
   /** Date and mode, as far as they are known. */
   details: string[];
+  played: number | null;
+  day: string;
+  time: string;
+  result: string;
+  forfeit: boolean;
+  error: string | null;
   match: string[];
   teams: { label: string; names: string[] }[];
   score: { blue: string; orange: string } | null;
@@ -57,6 +63,7 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
     const others = { name: null, score: null, readable: false, clock: "", isoDay: "" };
     return {
       key, path, file, title, details, match: [], teams: [], texts, ...others,
+      played: null, day: "", time: "", result: "", forfeit: false, error: replay.error,
       teamSize: "", duration: "", playerNames: [],
     };
   }
@@ -105,7 +112,25 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
     clock: plain(clock),
     isoDay: time?.toISOString().slice(0, 10) ?? "",
   };
-  return { key, path, file, title, name, details, match, teams, score, readable: true, ...searched };
+  return {
+    key, path, file, title, name, details, match, teams, score, readable: true, ...searched,
+    played: time?.getTime() ?? null, day, time: clock, result, forfeit: !!replay.forfeit, error: null,
+  };
+}
+
+/** Group the recorded wall times, not file modification times or the filtered list. */
+export function sessions(rows: Row[]): Row[][] {
+  const groups: Row[][] = [];
+  const dated = rows.filter((row) => row.played !== null);
+  dated.sort((a, b) => b.played! - a.played!);
+  for (const row of dated) {
+    const group = groups.at(-1);
+    if (!group || group.at(-1)!.played! - row.played! >= 3_600_000) groups.push([row]);
+    else group.push(row);
+  }
+  const undated = rows.filter((row) => row.played === null);
+  if (undated.length) groups.push(undated);
+  return groups;
 }
 
 /** Returns null for a text without anything to show. */

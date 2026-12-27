@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef } from "vue";
 import { openListedReplay } from "./library";
 import ReplayLibrary from "./ReplayLibrary.vue";
+import Icon from "./Icon.vue";
 import type { Row } from "./replays";
 
 // Names and messages come from files of other people, so show them only as text.
@@ -18,6 +19,7 @@ type View =
 const version = ref("");
 const view = ref<View>({ state: "start", key: null });
 const current = computed(() => view.value.key);
+const playing = computed(() => view.value.state !== "start");
 // Only one replay can be opened at a time, because there is only one match page.
 const opening = ref(false);
 const button = useTemplateRef("button");
@@ -35,9 +37,13 @@ const [listKey, listKeyName] = navigator.platform.startsWith("Mac")
   ? ["Meta+B", "⌘B"]
   : ["Control+B", "Ctrl+B"];
 
-onMounted(() => addEventListener("message", onMessage));
+onMounted(() => {
+  addEventListener("message", onMessage);
+  addEventListener("keydown", onKey);
+});
 onUnmounted(() => {
   removeEventListener("message", onMessage);
+  removeEventListener("keydown", onKey);
   mounted = false;
 });
 onMounted(() =>
@@ -56,12 +62,27 @@ onMounted(async () => {
 });
 
 /** The shortcut can come from the match page, so don't use anything else it sends. */
-function onMessage({ data }: MessageEvent) {
+function onMessage({ data, source }: MessageEvent) {
+  if (!playing.value) return;
   if (data === "toggle-list") void toggleList();
+  if (data === "return-to-library" && source && source === frame.value?.contentWindow) void back();
+}
+
+function onKey(event: KeyboardEvent) {
+  if (event.key !== "Escape" || event.repeat || event.defaultPrevented || !playing.value) return;
+  if (event.target instanceof HTMLInputElement || document.querySelector("dialog[open]")) return;
+  void back();
+}
+
+async function back() {
+  if (opening.value) return;
+  view.value = { state: "start", key: null };
+  await nextTick();
+  library.value?.restoreFocus();
 }
 
 async function toggleList() {
-  const hadFocus = library.value?.$el.contains(document.activeElement);
+  const hadFocus = document.activeElement?.closest(".library, .search");
   listHidden.value = !listHidden.value;
   localStorage.setItem(LIST_HIDDEN, String(listHidden.value));
   await nextTick();
@@ -112,7 +133,8 @@ async function openListed({ key, path, name, title }: Row) {
   }
   opening.value = false;
   await nextTick();
-  focusMatch();
+  if (frame.value) focusMatch();
+  else if (document.activeElement === document.body) library.value?.restoreFocus();
 }
 
 function showMatch(name: string, key: string | null) {
@@ -130,77 +152,63 @@ function focusMatch() {
 </script>
 
 <template>
-  <header>
-    <h1>Rocket Skybox</h1>
-    <!-- On macOS, Tab only reaches buttons with a tabindex, unless a system setting is on. -->
-    <button
-      ref="listButton"
-      type="button"
-      tabindex="0"
-      :title="listKeyName"
-      :aria-keyshortcuts="listKey"
-      @click="clickListButton"
-    >
-      {{ listHidden ? "Show list" : "Hide list" }}
-    </button>
-    <button
-      ref="button"
-      type="button"
-      class="open"
-      tabindex="0"
-      :disabled="opening"
-      @click="openFile('open_replay')"
-    >
-      Open replay...
-    </button>
-  </header>
   <ReplayLibrary
-    v-show="!listHidden"
     ref="library"
     :current="current"
     :busy="opening"
+    :playing="playing"
+    :hidden="playing && listHidden"
     @open="openListed"
-  />
-  <main :class="{ wide: listHidden }">
-    <iframe
-      v-if="view.state === 'match'"
-      :key="view.url"
-      ref="frame"
-      :src="view.url"
-      :title="`Match ${view.name}`"
-      sandbox="allow-scripts"
-      @load="focusMatch"
-    ></iframe>
-    <p v-else-if="view.state === 'loading'" class="message" role="status">
-      Loading {{ view.name }}
-    </p>
-    <div v-else-if="view.state === 'failed'" class="message" role="alert">
-      <h2>This replay can't be played</h2>
-      <p>{{ view.message }}</p>
-    </div>
-    <div v-else class="message">
-      <p>Pick a replay from the list, open a replay file, or drop one here.</p>
-      <p class="version" role="status">{{ version }}</p>
-    </div>
-  </main>
+  >
+    <template #navigation>
+      <span class="brand">Rocket Skybox</span>
+      <template v-if="playing">
+        <button tabindex="0" class="back" :disabled="opening" @click="back">
+          <Icon name="back" /> Library
+        </button>
+        <button ref="listButton" tabindex="0" class="toggle" :title="listKeyName"
+          :aria-keyshortcuts="listKey" @click="clickListButton">
+          <Icon name="panel" /> {{ listHidden ? "Show list" : "Hide list" }}
+        </button>
+      </template>
+    </template>
+    <template #actions>
+      <button ref="button" class="open" tabindex="0" :disabled="opening" @click="openFile('open_replay')">
+        <Icon name="folder" /> Open replay...
+      </button>
+    </template>
+    <template #version><p class="version" role="status">{{ version }}</p></template>
+    <main v-if="playing" :class="{ wide: listHidden }">
+      <iframe
+        v-if="view.state === 'match'"
+        :key="view.url"
+        ref="frame"
+        :src="view.url"
+        :title="`Match ${view.name}`"
+        sandbox="allow-scripts"
+        @load="focusMatch"
+      ></iframe>
+      <p v-else-if="view.state === 'loading'" class="message" role="status">
+        Loading {{ view.name }}
+      </p>
+      <div v-else-if="view.state === 'failed'" class="message" role="alert">
+        <h2>This replay can't be played</h2>
+        <p>{{ view.message }}</p>
+      </div>
+    </main>
+  </ReplayLibrary>
 </template>
 
 <style scoped>
-header {
-  display: flex;
-  padding: 0.5rem 0.75rem;
-  align-items: center;
-  gap: 0.75rem;
-  grid-column: 1 / -1;
-}
-
 .open {
   margin-inline-start: auto;
 }
 
-h1 {
-  margin: 0;
-  font-size: 1rem;
+.brand {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.55px;
+  white-space: nowrap;
 }
 
 h2 {
@@ -208,14 +216,11 @@ h2 {
 }
 
 main {
+  flex: 1;
   display: grid;
   min-width: 0;
   min-height: 0;
   grid-template-rows: minmax(0, 1fr);
-}
-
-.wide {
-  grid-column: 1 / -1;
 }
 
 iframe {
@@ -242,7 +247,12 @@ iframe {
 }
 
 .version {
-  min-height: 1.5em;
-  font-size: 0.875rem;
+  margin-left: auto;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--quiet);
+  font-size: 12px;
 }
 </style>
