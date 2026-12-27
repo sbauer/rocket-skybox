@@ -18,7 +18,8 @@ use std::{
 };
 
 use rusqlite::{
-    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, config::DbConfig,
+    params,
 };
 
 /// Each one brings a database from the version of its index to the next one. Don't
@@ -146,6 +147,9 @@ impl Store {
         if db.is_readonly("main")? {
             return Err(Error::ReadOnly);
         }
+        // Closing a database can write what a killed process left in its journal. Not
+        // before it is sure that this version of the app may write.
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         db.busy_timeout(BUSY)?;
         // First, because choosing the journal already changes the file.
         if version(&db)? > migrations.len() {
@@ -180,6 +184,7 @@ impl Store {
             upgrade.pragma_update(None, "user_version", version as i64 + 1)?;
             upgrade.commit()?;
         }
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
         Ok(Self(Mutex::new(db)))
     }
 
@@ -506,6 +511,33 @@ mod tests {
         let before = fs::read(&path).unwrap();
         assert!(matches!(Store::open(&path), Err(Error::Newer)));
         assert_eq!(fs::read(&path).unwrap(), before);
+        let store = Store::open_with(&path, &migrations).unwrap();
+        assert_eq!(store.annotations(a).unwrap().note, "keep");
+        drop(store);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn newer_databases_of_a_killed_process_are_left_alone() {
+        let (folder, path) = start("store newer");
+        let mut migrations = MIGRATIONS.to_vec();
+        migrations.push("ALTER TABLE annotations ADD COLUMN later TEXT;");
+        let newer = Store::open_with(&path, &migrations).unwrap();
+        let a = recording(&newer, "a");
+        newer.edit(a, Edit::Note("keep")).unwrap();
+        // While the database is open, its files are as a killed process leaves them.
+        let names = ["library.sqlite3", "library.sqlite3-wal"];
+        for name in names {
+            fs::copy(path.with_file_name(name), folder.join(name)).unwrap();
+        }
+        drop(newer);
+
+        let read = || names.map(|name| fs::read(folder.join(name)).unwrap_or_default());
+        let before = read();
+        assert!(!before[1].is_empty());
+        let path = folder.join("library.sqlite3");
+        assert!(matches!(Store::open(&path), Err(Error::Newer)));
+        assert!(read() == before, "the files were changed");
         let store = Store::open_with(&path, &migrations).unwrap();
         assert_eq!(store.annotations(a).unwrap().note, "keep");
         drop(store);
