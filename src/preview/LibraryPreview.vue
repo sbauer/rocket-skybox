@@ -103,7 +103,8 @@ const groups = computed(() => {
 const shown = computed(() => groups.value.flat());
 const sessionLayout = computed(() => layout.value === "Sessions");
 const selected = ref<Replay | null>(null);
-const tabStop = computed(() => selected.value ?? shown.value[0]);
+const lastClosed = ref<Replay | null>(null);
+const tabStop = computed(() => selected.value ?? lastClosed.value ?? shown.value[0]);
 const checked = ref<Replay[]>([]);
 const playing = ref(false);
 const hidden = ref(false);
@@ -120,6 +121,7 @@ const message = computed(() => {
 });
 watch(visible, matches => {
   if (selected.value && !matches.includes(selected.value)) selected.value = null;
+  if (lastClosed.value && !matches.includes(lastClosed.value)) lastClosed.value = null;
   checked.value = checked.value.filter(r => matches.includes(r));
   if (list.value) list.value.scrollTop = 0;
 });
@@ -138,6 +140,7 @@ function resetLibrary() {
   clear();
   playing.value = false;
   selected.value = null;
+  lastClosed.value = null;
   checked.value = [];
 }
 function applyFolder() {
@@ -160,9 +163,17 @@ function showState(state: string) {
   modal.value?.close();
   if (selected.value) void reveal();
 }
-async function reveal() {
+async function reveal(preventScroll = false) {
   await nextTick();
-  list.value?.querySelector<HTMLElement>('button.fields[tabindex="0"]')?.focus();
+  list.value?.querySelector<HTMLElement>('button.fields[tabindex="0"]')?.focus({ preventScroll });
+}
+async function closeDetails() {
+  const scrollTop = list.value?.scrollTop ?? 0;
+  lastClosed.value = selected.value;
+  selected.value = null;
+  await reveal(true);
+  // Closing the pane can reflow Sessions from two columns to three.
+  if (list.value) list.value.scrollTop = scrollTop;
 }
 function move(event: KeyboardEvent, row: Replay) {
   const offset = ["ArrowDown", "ArrowRight"].includes(event.key) ? 1 : -1;
@@ -207,8 +218,12 @@ function back() {
 function shortcut(e: KeyboardEvent) {
   if (modal.value?.open) return;
   if (e.key === "Escape") {
+    if (e.repeat || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     if (playing.value) back();
-    else if (checked.value.length) checked.value = [];
+    else if (selected.value) {
+      e.preventDefault();
+      closeDetails();
+    } else if (checked.value.length) checked.value = [];
     else clear();
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b" && playing.value) {
@@ -345,7 +360,7 @@ onUnmounted(() => window.removeEventListener("keydown", shortcut));
         </template>
       </section>
       <Details v-if="selected && !message" :key="selected.date" :replay="selected" :viewer @play="play(selected, $event)"
-        @organize="open('Organize', [selected])" @favorite="selected.favorite = !selected.favorite" />
+        @organize="open('Organize', [selected])" @favorite="selected.favorite = !selected.favorite" @close="closeDetails" />
     </main>
     <dialog ref="modal" aria-labelledby="heading">
       <div class="spread">

@@ -39,6 +39,44 @@ test("Sessions opens without a current match, including after a relaunch", async
   expect(relaunched.find(".current, :checked, .details, .watching").exists()).toBe(false);
 });
 
+test.each(["Sessions", "Table"])("closing details restores focus and preserves the %s library", async layout => {
+  const app = mount(LibraryPreview, { attachTo: document.body });
+  if (layout === "Table") await app.get(".switch button:last-child").trigger("click");
+  await app.get("input[type=search]").setValue("alex");
+  await app.get(".leaders button").trigger("click");
+  const replay = app.findAll(".row button.fields")[1]!;
+  await app.get(".row input").setValue(true);
+  await replay.trigger("click");
+  const list = app.get(".scroll").element;
+  list.scrollTop = 100;
+  const close = app.get<HTMLButtonElement>('[aria-label="Close match details"]');
+  close.element.focus();
+  if (layout === "Table") await close.trigger("click");
+  else await close.trigger("keydown", { key: "Escape" });
+  await flushPromises();
+  expect(app.find(".details, .current, .watching").exists()).toBe(false);
+  expect(document.activeElement).toBe(replay.element);
+  expect(replay.attributes("tabindex")).toBe("0");
+  expect(list.scrollTop).toBe(100);
+  expect(app.get(".switch [aria-pressed=true]").text()).toBe(layout);
+  expect(app.get<HTMLInputElement>("input[type=search]").element.value).toBe("alex");
+  expect(app.get(".chips .chip").text()).toContain("Alex");
+  expect(app.get(".bulk").text()).toContain("1 selected");
+  await replay.trigger("click");
+  expect(app.find(".details").exists()).toBe(true);
+});
+
+test("Escape in an open dialog doesn't also dismiss match details", async () => {
+  const app = mount(LibraryPreview);
+  await app.get(".row .fields").trigger("click");
+  await app.get(".details [aria-label='Edit name, tags and note']").trigger("click");
+  await flushPromises();
+  expect(app.find("dialog[open]").exists()).toBe(true);
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  await flushPromises();
+  expect(app.find(".details").exists()).toBe(true);
+});
+
 test("missing folders lead to Settings; cancel, save and reset never open a replay", async () => {
   const app = mount(LibraryPreview);
   await app.get(".preview").trigger("click");

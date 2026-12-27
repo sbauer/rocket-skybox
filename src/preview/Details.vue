@@ -6,7 +6,7 @@ import { goals, label, length, time, title, type Replay } from "./replays";
 
 const { replay: r, viewer } = defineProps<{ replay: Replay; viewer: string }>();
 const view = computed(() => perspective(r, viewer));
-defineEmits<{ play: [seconds: number]; organize: []; favorite: [] }>();
+defineEmits<{ play: [seconds: number]; organize: []; favorite: []; close: [] }>();
 const events = computed(() => goals(r));
 const tab = ref("Players");
 const tabs = ["Players", "Goals", "Notes"];
@@ -20,6 +20,10 @@ const tabs = ["Players", "Goals", "Notes"];
         <button class="bare" aria-label="Edit name, tags and note" @click="$emit('organize')"><Icon name="edit" /></button>
         <button class="bare star" :aria-pressed="!!r.favorite" aria-label="Favorite replay" @click="$emit('favorite')">
           <Icon name="star" :solid="r.favorite" />
+        </button>
+        <button class="bare" tabindex="0" aria-label="Close match details" title="Close match details (Esc)"
+          aria-keyshortcuts="Escape" @click="$emit('close')">
+          <Icon name="close" />
         </button>
       </div>
       <p class="muted">{{ r.name ? `${title(r)} · ` : "" }}{{ label(r) }}, {{ time(r) }}</p>
