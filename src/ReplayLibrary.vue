@@ -84,6 +84,14 @@ const tabStop = computed(() => {
   return [focused.value, marked.value].find((key) => key && keys.includes(key)) ?? keys[0];
 });
 
+// Selection and focus only change the groups containing the old and new rows.
+function groupState(group: Row[]) {
+  const currentKey = marked.value;
+  const tabKey = tabStop.value;
+  return [group, cards.value, playing, busy,
+    group.find((row) => row.key === currentKey), group.find((row) => row.key === tabKey)];
+}
+
 function restoreFocus() {
   const row = list.value?.querySelector<HTMLButtonElement>('[aria-current="true"]');
   (row ?? input.value)?.focus();
@@ -287,7 +295,7 @@ function followClick(event: MouseEvent) {
           <span>Played</span><span>Replay</span><span class="roster">Players</span>
           <span>Result</span><span>Score</span><span class="duration">Length</span>
         </li>
-        <template v-for="group in visible" :key="group[0]!.played ?? 'unknown'">
+        <template v-for="group in visible" :key="group[0]!.played ?? 'unknown'" v-memo="groupState(group)">
           <li v-if="cards" class="session" role="presentation">
             <h2>{{ sessionLabel(group) }}</h2>
             <small>{{ group.length }} {{ group.length === 1 ? "replay" : "replays" }}</small>
