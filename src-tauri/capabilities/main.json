@@ -10,6 +10,7 @@
     "allow-open-dropped-replay",
     "allow-list-replays",
     "allow-choose-replay-folder",
-    "allow-open-listed-replay"
+    "allow-open-listed-replay",
+    "allow-list-edits"
   ]
 }

@@ -4,11 +4,6 @@
 //! All functions wait for the disk, so don't call them on the thread of the window.
 
 // `expect` also reports when this is no longer needed.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "issue #51 connects it to the replay list")
-)]
-
 use std::{
     fmt, fs, io,
     path::Path,
@@ -21,6 +16,7 @@ use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, config::DbConfig,
     ffi::SQLITE_READONLY_DBMOVED, params,
 };
+use serde::Serialize;
 
 /// Each one brings a database from the version of its index to the next one. Don't
 /// change one that was released, because databases that already have it skip it.
@@ -122,7 +118,7 @@ pub struct Store(Mutex<Connection>);
 pub struct Recording(i64);
 
 /// All that the user added to a recording. Without anything, it is the default.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, Serialize)]
 pub struct Annotations {
     pub favorite: bool,
     pub note: String,
@@ -134,6 +130,10 @@ pub struct Annotations {
 }
 
 /// Changes one thing, so that it can't undo a change of another one.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "issue #37 lets the window edit")
+)]
 pub enum Edit<'a> {
     Favorite(bool),
     /// An empty text removes it. The same goes for `Name`.
@@ -216,61 +216,54 @@ impl Store {
         Ok(result)
     }
 
-    /// Finds the recording with this identity, or adds one. `kind` says what `value` is,
-    /// so that different kinds can't be mixed up.
-    pub fn recording(&self, kind: &str, value: &str) -> Result<Recording, Error> {
-        self.write(|db| {
-            let find = "SELECT recording FROM identities WHERE kind = ?1 AND value = ?2";
-            let found = db.query_row(find, [kind, value], |row| row.get(0));
-            if let Some(id) = found.optional()? {
-                return Ok(Recording(id));
-            }
-            db.execute("INSERT INTO recordings DEFAULT VALUES", [])?;
-            let id = db.last_insert_rowid();
-            db.execute(
-                "INSERT INTO identities (kind, value, recording) VALUES (?1, ?2, ?3)",
-                params![kind, value, id],
-            )?;
-            Ok(Recording(id))
-        })
+    /// Finds the recording with this identity. `kind` says what `value` is, so that
+    /// different kinds can't be mixed up.
+    pub fn find(&self, kind: &str, value: &str) -> Result<Option<Recording>, Error> {
+        Ok(find(&self.db(), kind, value)?)
     }
 
-    /// Returns the new revision once the edit is saved. After an error, nothing changed.
-    pub fn edit(&self, Recording(id): Recording, edit: Edit) -> Result<i64, Error> {
+    /// Whether any recording has an identity of this kind, and none of the kind `without`.
+    pub fn has_kind(&self, kind: &str, without: Option<&str>) -> Result<bool, Error> {
+        Ok(self.db().query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM identities AS known WHERE kind = ?1 AND NOT EXISTS (
+                    SELECT 1 FROM identities WHERE recording = known.recording AND kind = ?2
+                )
+            )",
+            params![kind, without],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Adds an identity to a recording, unless another one has it already.
+    pub fn link(&self, Recording(id): Recording, kind: &str, value: &str) -> Result<(), Error> {
+        self.write(|db| link(db, id, kind, value))
+    }
+
+    /// Edits the recording with this identity, a kind and a value. Without one, edits the
+    /// recording with the `other` identity, which then has both. Without that one too, adds
+    /// a recording. Returns the new revision once the edit is saved. After an error,
+    /// nothing changed.
+    pub fn edit(
+        &self,
+        (kind, value): (&str, &str),
+        other: Option<(&str, &str)>,
+        edit: Edit,
+    ) -> Result<i64, Error> {
         self.write(|db| {
-            db.execute(
-                "INSERT INTO annotations (recording) VALUES (?1) ON CONFLICT DO NOTHING",
-                [id],
-            )?;
-            match edit {
-                Edit::Favorite(favorite) => db.execute(
-                    "UPDATE annotations SET favorite = ?2 WHERE recording = ?1",
-                    params![id, favorite],
-                ),
-                Edit::Note(note) => db.execute(
-                    "UPDATE annotations SET note = ?2 WHERE recording = ?1",
-                    params![id, note],
-                ),
-                Edit::Name(name) => db.execute(
-                    "UPDATE annotations SET name = ?2 WHERE recording = ?1",
-                    params![id, name],
-                ),
-                Edit::AddTag(tag) => db.execute(
-                    "INSERT INTO recording_tags (recording, tag) VALUES (?1, ?2)
-                     ON CONFLICT DO NOTHING",
-                    params![id, tag],
-                ),
-                Edit::RemoveTag(tag) => db.execute(
-                    "DELETE FROM recording_tags WHERE recording = ?1 AND tag = ?2",
-                    params![id, tag],
-                ),
-            }?;
-            db.query_row(
-                "UPDATE annotations SET revision = revision + 1 WHERE recording = ?1
-                 RETURNING revision",
-                [id],
-                |row| row.get(0),
-            )
+            let mut found = find(db, kind, value)?;
+            if let (None, Some((kind, value))) = (found, other) {
+                found = find(db, kind, value)?;
+            }
+            let id = match found {
+                Some(Recording(id)) => id,
+                None => {
+                    db.execute("INSERT INTO recordings DEFAULT VALUES", [])?;
+                    db.last_insert_rowid()
+                }
+            };
+            link(db, id, kind, value)?;
+            apply(db, id, edit)
         })
     }
 
@@ -298,6 +291,58 @@ impl Store {
             .collect::<Result<_, _>>()?;
         Ok(annotations)
     }
+}
+
+fn find(db: &Connection, kind: &str, value: &str) -> rusqlite::Result<Option<Recording>> {
+    let find = "SELECT recording FROM identities WHERE kind = ?1 AND value = ?2";
+    let found = db.query_row(find, [kind, value], |row| row.get(0).map(Recording));
+    found.optional()
+}
+
+fn link(db: &Connection, id: i64, kind: &str, value: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO identities (kind, value, recording) VALUES (?1, ?2, ?3)
+         ON CONFLICT (kind, value) DO NOTHING",
+        params![kind, value, id],
+    )?;
+    Ok(())
+}
+
+/// Returns the new revision.
+fn apply(db: &Connection, id: i64, edit: Edit) -> rusqlite::Result<i64> {
+    db.execute(
+        "INSERT INTO annotations (recording) VALUES (?1) ON CONFLICT DO NOTHING",
+        [id],
+    )?;
+    match edit {
+        Edit::Favorite(favorite) => db.execute(
+            "UPDATE annotations SET favorite = ?2 WHERE recording = ?1",
+            params![id, favorite],
+        ),
+        Edit::Note(note) => db.execute(
+            "UPDATE annotations SET note = ?2 WHERE recording = ?1",
+            params![id, note],
+        ),
+        Edit::Name(name) => db.execute(
+            "UPDATE annotations SET name = ?2 WHERE recording = ?1",
+            params![id, name],
+        ),
+        Edit::AddTag(tag) => db.execute(
+            "INSERT INTO recording_tags (recording, tag) VALUES (?1, ?2)
+             ON CONFLICT DO NOTHING",
+            params![id, tag],
+        ),
+        Edit::RemoveTag(tag) => db.execute(
+            "DELETE FROM recording_tags WHERE recording = ?1 AND tag = ?2",
+            params![id, tag],
+        ),
+    }?;
+    db.query_row(
+        "UPDATE annotations SET revision = revision + 1 WHERE recording = ?1
+         RETURNING revision",
+        [id],
+        |row| row.get(0),
+    )
 }
 
 /// Returns the journal that the database has now. SQLite doesn't wait here while another
@@ -343,17 +388,20 @@ mod tests {
         (folder, path)
     }
 
-    fn recording(store: &Store, value: &str) -> Recording {
-        store.recording("test", value).unwrap()
+    fn edit(store: &Store, value: &str, edit: Edit) -> Result<i64, Error> {
+        store.edit(("test", value), None, edit)
+    }
+
+    fn saved(store: &Store, value: &str) -> Annotations {
+        let found = store.find("test", value).unwrap();
+        store.annotations(found.unwrap()).unwrap()
     }
 
     #[test]
     fn edits_are_kept() {
         let (folder, path) = start("store edits");
         let store = Store::open(&path).unwrap();
-        let a = recording(&store, "a");
-        let b = recording(&store, "b");
-        assert_eq!(store.annotations(a).unwrap(), Annotations::default());
+        assert_eq!(store.find("test", "a").unwrap(), None);
         let note = "'); DROP TABLE annotations; --\n🚀 é";
         let edits = [
             Edit::Favorite(true),
@@ -363,14 +411,14 @@ mod tests {
             Edit::AddTag("clutch"),
             Edit::AddTag("save"),
         ];
-        for (n, edit) in edits.into_iter().enumerate() {
-            assert_eq!(store.edit(a, edit).unwrap(), n as i64 + 1);
+        for (n, change) in edits.into_iter().enumerate() {
+            assert_eq!(edit(&store, "a", change).unwrap(), n as i64 + 1);
         }
         drop(store);
 
         let store = Store::open(&path).unwrap();
-        assert_eq!(recording(&store, "a"), a);
-        assert_ne!(store.recording("other", "a").unwrap(), a);
+        assert_eq!(store.find("other", "a").unwrap(), None);
+        assert_eq!(store.find("test", "b").unwrap(), None);
         let expected = Annotations {
             favorite: true,
             note: note.into(),
@@ -378,17 +426,16 @@ mod tests {
             tags: vec!["clutch".into(), "save".into()],
             revision: 6,
         };
-        assert_eq!(store.annotations(a).unwrap(), expected);
-        assert_eq!(store.annotations(b).unwrap(), Annotations::default());
+        assert_eq!(saved(&store, "a"), expected);
 
-        for edit in [
+        for change in [
             Edit::Favorite(false),
             Edit::Note(""),
             Edit::Name(""),
             Edit::RemoveTag("save"),
             Edit::RemoveTag("clutch"),
         ] {
-            store.edit(a, edit).unwrap();
+            edit(&store, "a", change).unwrap();
         }
         drop(store);
         let cleared = Annotations {
@@ -396,7 +443,7 @@ mod tests {
             ..Default::default()
         };
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.annotations(a).unwrap(), cleared);
+        assert_eq!(saved(&store, "a"), cleared);
         drop(store);
         fs::remove_dir_all(folder).unwrap();
     }
@@ -435,22 +482,20 @@ mod tests {
         // This test starts itself again as the process to kill.
         if let Some(path) = env::var_os(PATH) {
             let store = Store::open(Path::new(&path)).unwrap();
-            let a = recording(&store, "a");
-            let b = recording(&store, "b");
-            for edit in [
+            for change in [
                 Edit::Favorite(true),
                 Edit::Note("first"),
                 Edit::AddTag("clutch"),
             ] {
-                store.edit(a, edit).unwrap();
+                edit(&store, "a", change).unwrap();
             }
-            for edit in [
+            for change in [
                 Edit::Favorite(true),
                 Edit::Note("gone"),
                 Edit::Favorite(false),
                 Edit::Note(""),
             ] {
-                store.edit(b, edit).unwrap();
+                edit(&store, "b", change).unwrap();
             }
             let _ = store.write(|db| {
                 db.execute("UPDATE annotations SET note = 'half', favorite = 0", [])?;
@@ -483,14 +528,12 @@ mod tests {
             revision: 3,
             ..Default::default()
         };
-        let a = recording(&store, "a");
-        assert_eq!(store.annotations(a).unwrap(), expected);
+        assert_eq!(saved(&store, "a"), expected);
         let cleared = Annotations {
             revision: 4,
             ..Default::default()
         };
-        let b = recording(&store, "b");
-        assert_eq!(store.annotations(b).unwrap(), cleared);
+        assert_eq!(saved(&store, "b"), cleared);
         drop(store);
         fs::remove_dir_all(folder).unwrap();
     }
@@ -499,15 +542,14 @@ mod tests {
     fn upgrades_keep_everything_even_if_they_fail() {
         let (folder, path) = start("store upgrade");
         let store = Store::open(&path).unwrap();
-        let a = recording(&store, "a");
-        store.edit(a, Edit::Note("keep")).unwrap();
+        edit(&store, "a", Edit::Note("keep")).unwrap();
         drop(store);
 
         let mut migrations = MIGRATIONS.to_vec();
         migrations.push("DELETE FROM annotations; SELECT * FROM missing;");
         assert!(Store::open_with(&path, &migrations).is_err());
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.annotations(a).unwrap().note, "keep");
+        assert_eq!(saved(&store, "a").note, "keep");
         drop(store);
 
         migrations.pop();
@@ -515,7 +557,7 @@ mod tests {
         for _ in 0..2 {
             let store = Store::open_with(&path, &migrations).unwrap();
             assert_eq!(version(&store.db()).unwrap(), migrations.len());
-            assert_eq!(store.annotations(a).unwrap().note, "keep");
+            assert_eq!(saved(&store, "a").note, "keep");
         }
 
         // Now it is too new for this version of the app.
@@ -523,7 +565,7 @@ mod tests {
         assert!(matches!(Store::open(&path), Err(Error::Newer)));
         assert_eq!(fs::read(&path).unwrap(), before);
         let store = Store::open_with(&path, &migrations).unwrap();
-        assert_eq!(store.annotations(a).unwrap().note, "keep");
+        assert_eq!(saved(&store, "a").note, "keep");
         drop(store);
         fs::remove_dir_all(folder).unwrap();
     }
@@ -534,8 +576,7 @@ mod tests {
         let mut migrations = MIGRATIONS.to_vec();
         migrations.push("ALTER TABLE annotations ADD COLUMN later TEXT;");
         let newer = Store::open_with(&path, &migrations).unwrap();
-        let a = recording(&newer, "a");
-        newer.edit(a, Edit::Note("keep")).unwrap();
+        edit(&newer, "a", Edit::Note("keep")).unwrap();
         // While the database is open, its files are as a killed process leaves them.
         let names = ["library.sqlite3", "library.sqlite3-wal"];
         for name in names {
@@ -550,7 +591,7 @@ mod tests {
         assert!(matches!(Store::open(&path), Err(Error::Newer)));
         assert!(read() == before, "the files were changed");
         let store = Store::open_with(&path, &migrations).unwrap();
-        assert_eq!(store.annotations(a).unwrap().note, "keep");
+        assert_eq!(saved(&store, "a").note, "keep");
         drop(store);
         fs::remove_dir_all(folder).unwrap();
     }
@@ -559,8 +600,7 @@ mod tests {
     fn damaged_databases_are_left_alone() {
         let (folder, path) = start("store damaged");
         let store = Store::open(&path).unwrap();
-        let a = recording(&store, "a");
-        store.edit(a, Edit::Note(&"x".repeat(20_000))).unwrap();
+        edit(&store, "a", Edit::Note(&"x".repeat(20_000))).unwrap();
         drop(store);
         let good = fs::read(&path).unwrap();
         let mut broken = good.clone();
@@ -581,10 +621,9 @@ mod tests {
     fn failed_edits_change_nothing_and_can_be_repeated() {
         let (folder, path) = start("store failed");
         let store = Store::open(&path).unwrap();
-        let a = recording(&store, "a");
-        store.edit(a, Edit::Note("before")).unwrap();
+        edit(&store, "a", Edit::Note("before")).unwrap();
         let unchanged = || {
-            let found = store.annotations(a).unwrap();
+            let found = saved(&store, "a");
             assert_eq!((&*found.note, found.revision), ("before", 1));
         };
 
@@ -592,7 +631,7 @@ mod tests {
         store.db().busy_timeout(Duration::ZERO).unwrap();
         let other = Connection::open(&path).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
-        assert!(store.edit(a, Edit::Note("after")).is_err());
+        assert!(edit(&store, "a", Edit::Note("after")).is_err());
         unchanged();
         other.execute_batch("ROLLBACK").unwrap();
 
@@ -603,14 +642,14 @@ mod tests {
             set.unwrap();
         };
         limit(1);
-        assert!(store.edit(a, Edit::Note(&"x".repeat(100_000))).is_err());
+        assert!(edit(&store, "a", Edit::Note(&"x".repeat(100_000))).is_err());
         unchanged();
         limit(1_000_000);
 
         // The file or its folder became write-protected.
         let protect = |on| store.db().pragma_update(None, "query_only", on).unwrap();
         protect(true);
-        let error = store.edit(a, Edit::Note("after")).unwrap_err();
+        let error = edit(&store, "a", Edit::Note("after")).unwrap_err();
         assert!(matches!(error, Error::ReadOnly), "{error}");
         unchanged();
         protect(false);
@@ -624,13 +663,18 @@ mod tests {
         assert!(result.is_err());
         unchanged();
 
-        assert!(store.edit(Recording(999), Edit::Favorite(true)).is_err());
-        assert!(store.edit(a, Edit::AddTag("")).is_err());
-        assert!(store.recording("test", "").is_err());
-        assert!(store.recording("", "a").is_err());
+        assert!(edit(&store, "a", Edit::AddTag("")).is_err());
+        // These would add a recording.
+        for identity in [("test", ""), ("", "b")] {
+            assert!(store.edit(identity, None, Edit::Favorite(true)).is_err());
+        }
+        assert!(edit(&store, "b", Edit::AddTag("")).is_err());
+        let count = "SELECT count(*) FROM recordings";
+        let count = store.db().query_row(count, [], |row| row.get::<_, i64>(0));
+        assert_eq!(count.unwrap(), 1);
         unchanged();
-        assert_eq!(store.edit(a, Edit::Note("after")).unwrap(), 2);
-        assert_eq!(store.annotations(a).unwrap().note, "after");
+        assert_eq!(edit(&store, "a", Edit::Note("after")).unwrap(), 2);
+        assert_eq!(saved(&store, "a").note, "after");
         drop((store, other));
         fs::remove_dir_all(folder).unwrap();
     }
@@ -643,8 +687,7 @@ mod tests {
 
         let path = folder.join("library.sqlite3");
         let store = Store::open(&path).unwrap();
-        let a = recording(&store, "a");
-        store.edit(a, Edit::Note("keep")).unwrap();
+        edit(&store, "a", Edit::Note("keep")).unwrap();
         drop(store);
         let writable = fs::metadata(&path).unwrap().permissions();
         let mut read_only = writable.clone();
@@ -653,8 +696,8 @@ mod tests {
         assert!(matches!(Store::open(&path), Err(Error::ReadOnly)));
         fs::set_permissions(&path, writable).unwrap();
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.annotations(a).unwrap().note, "keep");
-        assert_eq!(store.edit(a, Edit::Note("after")).unwrap(), 2);
+        assert_eq!(saved(&store, "a").note, "keep");
+        assert_eq!(edit(&store, "a", Edit::Note("after")).unwrap(), 2);
         drop(store);
         fs::remove_dir_all(folder).unwrap();
     }
@@ -667,16 +710,15 @@ mod tests {
                 let path = &path;
                 scope.spawn(move || {
                     let store = Store::open(path).unwrap();
-                    let a = recording(&store, "a");
                     for n in 0..10 {
                         let tag = format!("{copy} {n}");
-                        store.edit(a, Edit::AddTag(&tag)).unwrap();
+                        edit(&store, "a", Edit::AddTag(&tag)).unwrap();
                     }
                 });
             }
         });
         let store = Store::open(&path).unwrap();
-        let found = store.annotations(recording(&store, "a")).unwrap();
+        let found = saved(&store, "a");
         assert_eq!((found.tags.len(), found.revision), (40, 40));
         drop(store);
         fs::remove_dir_all(folder).unwrap();
@@ -686,16 +728,14 @@ mod tests {
     fn recordings_with_edits_can_not_be_deleted() {
         let (folder, path) = start("store delete");
         let store = Store::open(&path).unwrap();
-        let a = recording(&store, "a");
-        store.edit(a, Edit::Favorite(true)).unwrap();
+        edit(&store, "a", Edit::Favorite(true)).unwrap();
         for sql in [
             "DELETE FROM recordings",
             "DELETE FROM identities; DELETE FROM recordings",
         ] {
             assert!(store.write(|db| db.execute_batch(sql)).is_err());
         }
-        assert_eq!(recording(&store, "a"), a);
-        assert!(store.annotations(a).unwrap().favorite);
+        assert!(saved(&store, "a").favorite);
         drop(store);
         fs::remove_dir_all(folder).unwrap();
     }

@@ -2,8 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod library;
+mod recordings;
 mod replay;
 mod rocket;
+mod sha256;
 mod store;
 
 use tauri::{DragDropEvent, WindowEvent};
@@ -31,6 +33,7 @@ fn set_up<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             }
         })
         .manage(library::Library::default())
+        .manage(recordings::Database::default())
         .manage(replay::MatchPage::default())
         .manage(replay::Dropped::default())
         .register_uri_scheme_protocol(replay::SCHEME, replay::serve_page)
@@ -40,6 +43,7 @@ fn set_up<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             library::list_replays,
             library::choose_replay_folder,
             library::open_listed_replay,
+            recordings::list_edits,
         ])
 }
 
@@ -64,13 +68,18 @@ mod tests {
 
     use serde_json::{Value, json};
     use tauri::{
-        App, WebviewWindow, WebviewWindowBuilder,
+        App, Manager, WebviewWindow, WebviewWindowBuilder,
         ipc::{CallbackFn, InvokeBody},
         test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder},
         webview::InvokeRequest,
     };
 
-    use crate::replay;
+    use crate::{
+        library::Library,
+        recordings::{self, Database},
+        replay,
+        store::Edit,
+    };
 
     /// The app with its window. Its configuration folder is `folder`, if there is one.
     fn start(folder: Option<&str>) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
@@ -224,6 +233,42 @@ mod tests {
         let other = json!({ "folder": "/", "dir": "/", "path": "/" });
         assert_eq!(call(&window, "list_replays", other).unwrap(), library);
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn window_can_read_saved_edits() {
+        let folder = super::test_folder("window edits");
+        let path = folder.to_str().unwrap();
+        let (app, window) = start(Some(path));
+        // As `rocket` lists a readable replay, which this repo doesn't have.
+        let list = json!({ "schema_version": 1, "directory": path, "replays": [{
+            "position": 1, "path": folder.join("a.replay"), "file": "a.replay", "status": "ok",
+            "replay_id": "0123456789ABCDEF0123456789ABCDEF", "blue_score_derived": false,
+            "orange_score_derived": false, "winner_derived": false,
+            "saved_by_team_derived": false, "players": [],
+        }] });
+        let settings = folder.join("settings.json");
+        let list = app
+            .state::<Library>()
+            .list(&settings, |_| Ok(list.to_string().into_bytes()));
+        let list = serde_json::to_value(list.unwrap()).unwrap();
+        let key = list["replays"][0]["recording"].as_str().unwrap();
+        let edits = || call(&window, "list_edits", json!({})).unwrap();
+        assert_eq!(edits(), json!({}));
+        assert!(!folder.join("library.sqlite3").exists());
+
+        let database = folder.join("library.sqlite3");
+        for edit in [Edit::Favorite(true), Edit::Note("a\nb"), Edit::AddTag("x")] {
+            let (library, open) = (app.state::<Library>(), app.state::<Database>());
+            recordings::edit(&library, &open, &database, key, edit).unwrap();
+        }
+        let saved = json!({
+            "favorite": true, "note": "a\nb", "name": "", "tags": ["x"], "revision": 3
+        });
+        assert_eq!(edits(), json!({ key: saved }));
+        drop((window, app));
+        // Windows can't delete the database while the app has it.
+        let _ = fs::remove_dir_all(folder);
     }
 
     #[test]
