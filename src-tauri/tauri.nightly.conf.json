@@ -1,0 +1,5 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Rocket Skybox Nightly",
+  "identifier": "io.github.sbauer.rocket-skybox.nightly"
+}

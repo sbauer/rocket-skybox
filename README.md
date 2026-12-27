@@ -25,14 +25,14 @@ The app is at an early stage. You can [try a test build](#try-a-test-build) or [
 
 ## Try a test build
 
-Download the file for your computer from the [nightly release](https://github.com/sbauer/rocket-skybox/releases/tag/nightly). It is built from the latest `main` each night that `main` changes, and you don't need a GitHub account. Its files have the same names as the files below, with `nightly` in them.
+Download the file for your computer from the [nightly release](https://github.com/sbauer/rocket-skybox/releases/tag/nightly). It is built from the latest `main` each night that `main` changes, and you don't need a GitHub account. Its files have the same names as the files below, with `nightly` in them. The app is called **Rocket Skybox Nightly**. It installs next to a release and keeps its own settings and data.
 
 You can also sign in to GitHub, open a successful [CI run](https://github.com/sbauer/rocket-skybox/actions/workflows/ci.yml) for `main` and download the artifact for your computer. Unzip it before following the steps below. You don't need Go, Rust or a separate copy of `rocket`.
 
 | System | Artifact | How to install |
 | --- | --- | --- |
 | Windows (x64) | `rocket-skybox-windows-x64-installer` | Run the `-setup.exe` file. If WebView2 is missing, setup needs an internet connection to download and install it. |
-| macOS (Apple silicon) | `rocket-skybox-macos-arm64-installer` | Open the `.dmg`, drag Rocket Skybox to Applications and eject the disk image. |
+| macOS (Apple silicon) | `rocket-skybox-macos-arm64-installer` | Open the `.dmg`, drag the app to Applications and eject the disk image. |
 | Linux (x64, experimental) | `rocket-skybox-linux-x64` | In the unzipped folder, run `chmod +x *.AppImage`. Move the `.AppImage` to a folder of your choice and open it. |
 
 These are test builds, not published releases. Check the repository and commit on the run page. Pull request builds can contain unreviewed changes. If you aren't sure about a build, build it yourself from a commit you trust.
@@ -52,7 +52,7 @@ Rocket Skybox works offline after installation. For a portable Windows build, `r
 Only proceed past an unidentified publisher warning if you trust the build. If the system says the file is damaged or harmful, don't run it.
 
 - **Windows** - The installer is unsigned. If SmartScreen says the app is unrecognized, select **More info** and then **Run anyway** if offered.
-- **macOS** - The app has an ad-hoc signature, not a Developer ID signature or notarization. If Gatekeeper can't verify the developer, try opening Rocket Skybox from Applications once. Then go to **System Settings > Privacy & Security** and follow [Apple's instructions for Open Anyway](https://support.apple.com/en-us/102445#openanyway) if available.
+- **macOS** - The app has an ad-hoc signature, not a Developer ID signature or notarization. If Gatekeeper can't verify the developer, try opening the app from Applications once. Then go to **System Settings > Privacy & Security** and follow [Apple's instructions for Open Anyway](https://support.apple.com/en-us/102445#openanyway) if available.
 - **Linux** - This build is experimental: the app and its 3D view haven't been tried on Linux yet. If something doesn't work, or if it all does, please say so in [the Linux issue](https://github.com/sbauer/rocket-skybox/issues/20), with your distribution and graphics card.
 
 Use **Open replay...** to play a `.replay` file. This checks that the bundled `rocket` program can run too, not just that the window opens.

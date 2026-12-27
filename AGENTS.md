@@ -15,9 +15,10 @@ Repository-specific guidelines for working on `rocket-skybox`. The plan and the 
 | `rocket-cli.commit` | The commit of rocket-cli that `rocket` is built from. |
 | `index.html`, `vite.config.ts` | Entry page and settings of [Vite](https://vite.dev), which builds the window into `dist/` (not committed). |
 | `tsconfig.json` | TypeScript settings, with strict mode on. |
-| `src-tauri/src/` | The app, in Rust. `replay.rs` has the command that opens a replay, and serves the match page. `library.rs` has the commands for the replay library. `rocket.rs` runs the `rocket` program. `shortcut.js` runs in the window and in the match's frame. |
+| `src-tauri/src/` | The app, in Rust. `replay.rs` has the command that opens a replay, and serves the match page. `library.rs` has the commands for the replay library. `store.rs` has the database for stars and notes. `rocket.rs` runs the `rocket` program. `shortcut.js` runs in the window and in the match's frame. |
 | `src-tauri/binaries/` | The built `rocket` program (not committed). |
 | `src-tauri/tauri.conf.json` | Window, content security policy and packaging. |
+| `src-tauri/tauri.nightly.conf.json` | The nightly's own name and identifier, so that it doesn't share data with a release. Everything else comes from `tauri.conf.json`. |
 | `src-tauri/capabilities/main.json` | What the window may ask the app to do. |
 | `assets/` | Brand assets: README banners, GitHub social preview, square icons, favicons, and `app-icon-1024.png`. |
 | `src-tauri/icons/` | Desktop app icons. Made from `assets/app-icon-1024.png` with `npx tauri icon`, keeping only the listed sizes. |
@@ -80,6 +81,10 @@ A file dropped on the window goes to the Rust code, which remembers its path and
 
 The chosen folder is in `settings.json` in the app's configuration folder, and replaces the one that `rocket` would find. The window's size and position are next to it in `.window-state.json`, which `tauri-plugin-window-state` writes. Whether the list is hidden is in the window's `localStorage`.
 
+## Stars and notes
+
+`store.rs` keeps what the user adds to recordings in a SQLite database. Nothing uses it yet. This is the only copy, so the app never deletes the database or replaces it with an empty one: if it can't be opened, that is an error to show. To change the tables, add a migration to the end of `MIGRATIONS`, and never change a released one. `rusqlite` builds its own SQLite, which needs a C compiler.
+
 ## Safety rules
 
 Replays come from other people, so treat everything in them as untrusted, including player, replay and file names.
@@ -100,6 +105,7 @@ Replays come from other people, so treat everything in them as untrusted, includ
 
 ## Working rules
 
+- **Claim an issue as you begin it.** First check its comments, the open pull requests and recent branches, so that your work doesn't overlap with someone else's. Then assign the issue to the GitHub account you work as (`gh issue edit <number> --add-assignee @me`), and comment on it that you are working on it, with the name of your branch. If it is already claimed, don't start another version.
 - Work on a topic branch and open a pull request against `main` with `Fixes #<issue>`.
 - Add a screenshot when a change affects the window.
 - No AI attribution lines in commits or pull requests.
