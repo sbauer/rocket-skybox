@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, useTemplateRef } from "vue";
 import Icon from "./Icon.vue";
+import { perspective } from "./perspective";
 import { goals, label, length, time, title, type Replay } from "./replays";
 
-const { replay, start } = defineProps<{ replay: Replay; rows: Replay[]; start: number; hidden: boolean }>();
+const { replay, start, viewer } = defineProps<{ replay: Replay; rows: Replay[]; start: number; hidden: boolean; viewer: string }>();
+const result = (r: Replay) => perspective(r, viewer).result;
 defineEmits<{ pick: [replay: Replay] }>();
 const elapsed = ref(start);
 const running = ref(true);
@@ -31,7 +33,7 @@ function browse(event: KeyboardEvent) {
       <button v-for="r in rows" :key="r.date" :aria-current="r === replay" :disabled="r.unreadable"
         :tabindex="r === replay ? 0 : -1" @click="$emit('pick', r)">
         <span><strong>{{ title(r) }}</strong><small>{{ label(r) }} · {{ time(r) }} · {{ r.size }}</small></span>
-        <span v-if="!r.unreadable">{{ r.blue ?? "?" }} – {{ r.orange ?? "?" }}<small :class="r.result">{{ r.result || "Unknown" }}</small></span>
+        <span v-if="!r.unreadable">{{ r.blue ?? "?" }} – {{ r.orange ?? "?" }}<small :class="result(r)">{{ result(r) || "Unknown" }}</small></span>
       </button>
     </nav>
     <section class="stage" aria-label="Simulated match">
@@ -50,10 +52,10 @@ function browse(event: KeyboardEvent) {
           <circle cx="400" cy="210" r="77"/>
         </g>
         <g v-for="(team, index) of replay.teams" :key="index">
-          <g v-for="(name, i) in team" :key="i"
+          <g v-for="(player, i) in team" :key="i"
             :transform="`translate(${index ? 512 + i * 86 : 288 - i * 86} ${[146, 291, 205][i]})`">
             <rect x="-16" y="-11" rx="5" width="32" height="22" :fill="index ? '#ff974b' : '#53a8ff'"/>
-            <text text-anchor="middle" y="-22" fill="white" font-size="16">{{ name.slice(0, 14) }}</text>
+            <text text-anchor="middle" y="-22" fill="white" font-size="16">{{ player.name.slice(0, 14) }}</text>
           </g>
         </g>
         <circle :cx="400 + 135 * Math.sin(elapsed / 4)" :cy="210 + 90 * Math.cos(elapsed / 3)" r="12" fill="white"/>

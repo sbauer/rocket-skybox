@@ -1,6 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { afterEach, expect, test } from "vitest";
 import LibraryPreview from "./LibraryPreview.vue";
+import { perspective, playersIn, records } from "./perspective";
 import { samples, sessions } from "./replays";
 
 enableAutoUnmount(afterEach);
@@ -68,7 +69,7 @@ test("missing folders lead to Settings; cancel, save and reset never open a repl
 
 test("a remembered match stays selected across views and a trip to playback", async () => {
   const app = mount(LibraryPreview);
-  await app.get("input[type=search]").setValue("alex win");
+  await app.get("input[type=search]").setValue("alex win 2v2");
   expect(app.findAll(".row")).toHaveLength(2);
   await app.findAll(".row .fields")[1]!.trigger("click");
   await app.get(".switch button:last-child").trigger("click");
@@ -92,4 +93,68 @@ test("unknown scores are not losses and an unreadable replay cannot open", async
   expect(app.find(".play").exists()).toBe(false);
   await app.get(".row .fields").trigger("keydown", { key: "Enter" });
   expect(app.get(".warning").text()).toContain("couldn’t be read");
+});
+
+test("the viewer changes the result but not the recording, score order or saver", async () => {
+  const app = mount(LibraryPreview);
+  await app.get(".row .fields").trigger("click");
+  const viewer = app.get('[aria-label="Viewing as"]');
+  expect(app.get(".session strong").text()).toBe("2W · 1L");
+  expect(app.get(".current .result").text()).toBe("Win");
+  expect(app.get(".details").text()).toContain("Saved by Nova");
+  await viewer.setValue("nova");
+  expect(app.get(".session strong").text()).toBe("0W · 1L");
+  expect(app.get(".current .result").text()).toBe("Loss");
+  expect(app.get(".stadium").text()).toContain("Orange · You");
+  expect(app.get(".stadium").text()).toContain("Loss");
+  expect(app.get(".current .score").text()).toContain("3 – 2");
+  await app.get(".play").trigger("click");
+  expect(app.get('nav [aria-current="true"]').text()).toContain("Loss");
+  await app.get("#return").trigger("click");
+  await viewer.setValue("mika");
+  expect(app.get(".current .result").text()).toBe("Unknown");
+  await viewer.setValue("");
+  expect(app.find(".session strong, .leaders").exists()).toBe(false);
+  expect(app.get(".stadium").text()).not.toContain("You");
+});
+
+test("the record opens only decided games together and follows the viewer and filters", async () => {
+  const app = mount(LibraryPreview);
+  await app.get(".perspective > button").trigger("click");
+  const alex = app.findAll(".records button").find(b => b.text().includes("Alex"))!;
+  expect(alex.text()).toContain("2 wins");
+  expect(alex.text()).toContain("2 losses");
+  await alex.trigger("click");
+  expect(app.find(".current").exists()).toBe(false);
+  expect(app.findAll(".row .map strong").map(m => m.text())).toEqual([
+    "DFH Stadium", "Mannfield", "Urban Central", "Champions Field",
+  ]);
+  await app.get(".switch button:last-child").trigger("click");
+  await app.get(".row .fields").trigger("click");
+  await app.get(".play").trigger("click");
+  expect(app.findAll("nav button")).toHaveLength(4);
+  await app.get("#return").trigger("click");
+  await app.get(".chips .chip").trigger("click");
+  await app.get("input[type=search]").setValue("alex");
+  await app.findAll(".toolbar button").find(b => b.text() === "Filters")!.trigger("click");
+  await app.get('[aria-label="Result"]').setValue("Win");
+  await app.get("dialog form").trigger("submit");
+  expect(app.findAll(".row")).toHaveLength(3);
+  await app.get(".leaders button").trigger("click");
+  expect(app.findAll(".row")).toHaveLength(2);
+  await app.get('[aria-label="Viewing as"]').setValue("nova");
+  expect(app.find(".current").exists()).toBe(false);
+  expect(app.findAll(".chips .chip").map(c => c.text())).toEqual(["Result: Win"]);
+  expect(app.get(".row .map strong").text()).toBe("Champions Field");
+});
+
+test("shared names do not merge accounts, and an ambiguous viewer has no result", () => {
+  const example = samples()[0]!;
+  const viewer = { id: "one", name: "Same" };
+  const other = { id: "two", name: "Same" };
+  const match = { ...example, teams: [[viewer, other, other], []] } satisfies typeof example;
+  expect(playersIn([match]).map(p => p.label)).toEqual(["Same (1)", "Same (2)"]);
+  expect(records([match], viewer.id)).toMatchObject([["two", { wins: 1, losses: 0 }]]);
+  expect(perspective(match, other.id).result).toBeNull();
+  expect(perspective({ ...match, orange: match.blue }, viewer.id).result).toBeNull();
 });

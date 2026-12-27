@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import Icon from "./Icon.vue";
+import { perspective } from "./perspective";
 import { goals, label, length, time, title, type Replay } from "./replays";
 
-const { replay: r } = defineProps<{ replay: Replay }>();
+const { replay: r, viewer } = defineProps<{ replay: Replay; viewer: string }>();
+const view = computed(() => perspective(r, viewer));
 defineEmits<{ play: [seconds: number]; organize: []; favorite: [] }>();
 const events = computed(() => goals(r));
 const tab = ref("Players");
@@ -28,9 +30,9 @@ const tabs = ["Players", "Goals", "Notes"];
     </div>
     <template v-else>
       <div class="stadium">
-        <div><span>Blue</span>{{ r.blue ?? "?" }}</div>
-        <div class="verdict">{{ r.result ?? "Unknown" }}<small>{{ r.finish || "Final" }}</small></div>
-        <div><span>Orange</span>{{ r.orange ?? "?" }}</div>
+        <div><span>Blue{{ view.side === 0 ? " · You" : "" }}</span>{{ r.blue ?? "?" }}</div>
+        <div class="verdict">{{ view.result ?? "Unknown" }}<small>{{ r.finish || "Final" }}</small></div>
+        <div><span>Orange{{ view.side === 1 ? " · You" : "" }}</span>{{ r.orange ?? "?" }}</div>
       </div>
       <div class="spread meta">
         <span>{{ r.mode }} {{ r.size }}</span>
@@ -54,14 +56,15 @@ const tabs = ["Players", "Goals", "Notes"];
         </tr></thead>
         <tbody>
           <tr v-for="(player, i) in team" :key="i">
-            <th :title="player"><bdi>{{ player || "Unnamed" }}</bdi></th>
+            <th :title="player.name"><bdi>{{ player.name || "Unnamed" }}</bdi>{{ player.id === viewer && view.side === index ? " · You" : "" }}</th>
             <td>{{ 480 - index * 75 - i * 85 }}</td>
-            <td>{{ events.filter(g => g.scorer === player).length }}</td>
-            <td>{{ team.length > 1 && events.some(g => g.team === index && g.scorer !== player) ? 1 : 0 }}</td>
+            <td>{{ events.filter(g => g.scorerId === player.id).length }}</td>
+            <td>{{ team.length > 1 && events.some(g => g.team === index && g.scorerId !== player.id) ? 1 : 0 }}</td>
             <td>{{ i + 1 }}</td><td>{{ 6 - i }}</td>
           </tr>
         </tbody>
       </table>
+      <p v-if="r.savedBy" class="muted">Saved by <bdi>{{ r.savedBy }}</bdi></p>
     </template>
     <template v-else>
       <p v-if="!events.length" class="note muted">No goal times recorded.</p>

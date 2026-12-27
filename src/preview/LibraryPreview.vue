@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch 
 import Details from "./Details.vue";
 import Icon from "./Icon.vue";
 import Match from "./Match.vue";
+import { perspective, playersIn, records } from "./perspective";
 import { day, label, length, olderMatches, samples, sessions, time, title, type Replay } from "./replays";
 
 const rows = ref(samples());
@@ -36,22 +37,29 @@ const search = ref("");
 const favorites = ref(false);
 const sort = ref("Newest");
 const filters = ref<Record<string, string>>({});
+const players = playersIn(rows.value);
+const viewer = ref("sky");
+const teammate = ref("");
+const playerLabel = (id: string) => players.find(p => p.id === id)?.label ?? "";
+const viewOf = (r: Replay) => perspective(r, viewer.value);
+const result = (r: Replay) => viewOf(r).result;
+watch(viewer, () => { teammate.value = ""; });
 const choices: Record<string, string[]> = {
   Mode: [...new Set(rows.value.map(r => r.mode).filter(Boolean))],
   Size: ["1v1", "2v2", "3v3"],
   Map: [...new Set(rows.value.map(r => r.map).filter(Boolean))].sort(),
-  Player: [...new Set(rows.value.flatMap(r => r.teams?.flat() ?? []))].sort(),
+  Player: [...new Set(rows.value.flatMap(r => r.teams?.flat().map(p => p.name) ?? []))].sort(),
   Result: ["Win", "Loss", "Unknown"],
   Finish: ["Overtime", "Forfeit"],
 };
 const active = computed(() => Object.entries(filters.value).filter(([, value]) => value));
-const visible = computed(() => {
+const filtered = computed(() => {
   const terms = search.value.toLowerCase().split(/\s+/).filter(Boolean);
   return library.value.filter(r => {
     if (favorites.value && !r.favorite) return false;
     const fields: Record<string, string | string[]> = {
-      Mode: r.mode, Size: r.size, Map: r.map, Player: r.teams?.flat() ?? [],
-      Result: r.result || "Unknown", Finish: r.finish || "",
+      Mode: r.mode, Size: r.size, Map: r.map, Player: r.teams?.flat().map(p => p.name) ?? [],
+      Result: result(r) || "Unknown", Finish: r.finish || "",
     };
     if (!active.value.every(([key, value]) => {
       if (key === "From") return day(r) >= value;
@@ -65,6 +73,21 @@ const visible = computed(() => {
     return terms.every(t => text.includes(t));
   });
 });
+const standings = computed(() => records(filtered.value, viewer.value));
+const visible = computed(() => {
+  if (!teammate.value) return filtered.value;
+  const record = standings.value.find(([id]) => id === teammate.value);
+  return record ? [...record[1].matches] : [];
+});
+function showRecord(id: string) {
+  teammate.value = id;
+  modal.value?.close();
+}
+function withPlayers(r: Replay) {
+  const { side, teammates } = viewOf(r);
+  if (side === null) return "—";
+  return teammates.map(p => p.name).join(", ") || "Solo";
+}
 const sorted = computed(() => {
   const list = visible.value.slice();
   if (sort.value === "Oldest") list.reverse();
@@ -106,6 +129,7 @@ watch([layout, sort], async () => {
   if (list.value) list.value.scrollTop = 0;
 });
 function clear() {
+  teammate.value = "";
   filters.value = {};
   favorites.value = false;
   search.value = "";
@@ -215,7 +239,7 @@ onUnmounted(() => window.removeEventListener("keydown", shortcut));
       <button class="preview" @click="open('Preview')">Preview <Icon name="down" /></button>
       <button v-if="!playing" @click="open('Settings')"><Icon name="settings" /> Settings</button>
     </header>
-    <Match v-if="playing && selected" :key="selected.date" :replay="selected" :start :hidden :rows="shown" @pick="play" />
+    <Match v-if="playing && selected" :key="selected.date" :replay="selected" :viewer :start :hidden :rows="shown" @pick="play" />
     <main v-else>
       <section class="library" aria-label="Replay library">
         <div class="toolbar">
@@ -236,7 +260,26 @@ onUnmounted(() => window.removeEventListener("keydown", shortcut));
             </select>
           </template>
         </div>
-        <div v-if="active.length || search || favorites" class="chips">
+        <div v-if="browsing" class="perspective">
+          <label>Viewing as
+            <select v-model="viewer" aria-label="Viewing as">
+              <option value="">No player</option>
+              <option v-for="p in players" :key="p.id" :value="p.id">{{ p.label }}</option>
+            </select>
+          </label>
+          <button v-if="viewer" @click="open('Teammate records')">Teammate records <Icon name="down" /></button>
+          <span v-else class="muted">Choose a player to see results.</span>
+          <div v-if="viewer && !teammate" class="leaders">
+            <button v-for="[id, record] in standings.slice(0, 3)" :key="id" @click="showRecord(id)">
+              <bdi>{{ playerLabel(id) }}</bdi>
+              <span class="Win">{{ record.wins }}W</span><span class="Loss">{{ record.losses }}L</span>
+            </button>
+          </div>
+        </div>
+        <div v-if="active.length || search || favorites || teammate" class="chips">
+          <button v-if="teammate" class="chip" @click="teammate = ''">
+            With <bdi>{{ playerLabel(teammate) }}</bdi> · decided games <Icon name="close" />
+          </button>
           <button v-if="favorites" class="chip" @click="favorites = false">Favorites <Icon name="close" /></button>
           <button v-for="[key, value] in active" :key="key" class="chip" @click="delete filters[key]">
             {{ key }}: {{ value }} <Icon name="close" />
@@ -272,7 +315,7 @@ onUnmounted(() => window.removeEventListener("keydown", shortcut));
               <section v-if="sessionLayout" class="session">
                 <h3>{{ label(group[0]!, true) }}</h3>
                 <span>{{ time(group.at(-1)!) }}{{ group.length > 1 ? ` – ${time(group[0]!)}` : "" }}</span>
-                <strong v-if="group.some(r => r.result)">{{ group.filter(r => r.result === "Win").length }}W · {{ group.filter(r => r.result === "Loss").length }}L</strong>
+                <strong v-if="group.some(result)">{{ group.filter(r => result(r) === "Win").length }}W · {{ group.filter(r => result(r) === "Loss").length }}L</strong>
               </section>
               <div v-for="r in group" :key="r.date" class="columns row" :class="{ current: selected === r }">
                 <input v-model="checked" type="checkbox" :value="r" :tabindex="tabStop === r ? 0 : -1"
@@ -285,8 +328,8 @@ onUnmounted(() => window.removeEventListener("keydown", shortcut));
                     <small v-if="r.unreadable">File error</small>
                     <small v-else>{{ r.mode }} {{ r.size }}<bdi v-if="r.name"> · {{ r.name }}</bdi></small>
                   </span>
-                  <span class="players"><bdi>{{ r.teams?.[0]?.slice(1).join(", ") || (r.teams ? "Solo" : "—") }}</bdi></span>
-                  <span class="result" :class="r.result">{{ r.result || (r.unreadable ? "Error" : "Unknown") }}</span>
+                  <span class="players"><bdi>{{ withPlayers(r) }}</bdi></span>
+                  <span class="result" :class="result(r)">{{ result(r) || (r.unreadable ? "Error" : "Unknown") }}</span>
                   <span class="score">{{ r.unreadable ? "—" : `${r.blue ?? "?"} – ${r.orange ?? "?"}` }}
                     <small v-if="r.finish" :title="r.finish">{{ r.finish === "Overtime" ? "OT" : "FF" }}</small>
                   </span>
@@ -301,7 +344,7 @@ onUnmounted(() => window.removeEventListener("keydown", shortcut));
           </div>
         </template>
       </section>
-      <Details v-if="selected && !message" :key="selected.date" :replay="selected" @play="play(selected, $event)"
+      <Details v-if="selected && !message" :key="selected.date" :replay="selected" :viewer @play="play(selected, $event)"
         @organize="open('Organize', [selected])" @favorite="selected.favorite = !selected.favorite" />
     </main>
     <dialog ref="modal" aria-labelledby="heading">
@@ -309,7 +352,17 @@ onUnmounted(() => window.removeEventListener("keydown", shortcut));
         <h2 id="heading">{{ panel }}</h2>
         <button class="bare" aria-label="Close" @click="modal?.close()"><Icon name="close" /></button>
       </div>
-      <form v-if="panel === 'Settings'" @submit.prevent="applyFolder">
+      <div v-if="panel === 'Teammate records'" class="options records">
+        <p>Viewing as <strong><bdi>{{ playerLabel(viewer) }}</bdi></strong> · {{ filtered.length }} {{ filtered.length === 1 ? "replay" : "replays" }} before teammate filtering</p>
+        <p class="muted">Only wins and losses together count. Pick a teammate to see those games.</p>
+        <button v-for="[id, record] in standings" :key="id" @click="showRecord(id)">
+          <bdi>{{ playerLabel(id) }}</bdi>
+          <span class="Win">{{ record.wins }} {{ record.wins === 1 ? "win" : "wins" }}</span>
+          <span class="Loss">{{ record.losses }} {{ record.losses === 1 ? "loss" : "losses" }}</span>
+        </button>
+        <p v-if="!standings.length">No teammate results for this player and these filters.</p>
+      </div>
+      <form v-else-if="panel === 'Settings'" @submit.prevent="applyFolder">
         <h3>Replay library</h3>
         <label>Replay folder
           <select v-model="pendingFolder">

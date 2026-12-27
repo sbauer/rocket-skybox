@@ -1,3 +1,22 @@
+export interface Player {
+  id: string;
+  name: string;
+  bot?: boolean;
+}
+
+const sky = { id: "sky", name: "Sky" };
+const alex = { id: "alex", name: "Alex" };
+const nova = { id: "nova", name: "Nova" };
+const pixel = { id: "pixel", name: "Pixel" };
+const comet = { id: "comet", name: "Comet" };
+const juno = { id: "juno", name: "Juno" };
+const orbit = { id: "orbit", name: "Orbit" };
+const zed = { id: "zed", name: "Zed" };
+const mika = { id: "mika", name: "Mika" };
+const rex = { id: "rex", name: "Rex" };
+const meteor = { id: "meteor", name: "小さな流れ星" };
+const horizon = { id: "horizon", name: "أفق" };
+
 export interface Replay {
   date: string;
   map: string;
@@ -6,9 +25,9 @@ export interface Replay {
   seconds?: number;
   blue?: number;
   orange?: number;
-  result?: "Win" | "Loss";
+  savedBy?: string;
   finish?: "Overtime" | "Forfeit";
-  teams?: string[][];
+  teams?: [Player[], Player[]];
   unreadable?: boolean;
   favorite?: boolean;
   name?: string;
@@ -20,47 +39,51 @@ export function samples(): Replay[] {
   return [
     {
       date: "2026-12-26T21:48", map: "DFH Stadium", mode: "Online", size: "2v2",
-      seconds: 372, blue: 3, orange: 2, result: "Win", finish: "Overtime",
-      teams: [["You", "Alex"], ["Nova", "Pixel"]], favorite: true, name: "Great comeback",
+      seconds: 372, blue: 3, orange: 2, finish: "Overtime", savedBy: "Nova",
+      teams: [[sky, alex], [nova, pixel]], favorite: true, name: "Great comeback",
       tags: ["Review"], note: "Watch Alex’s pass before the overtime winner.",
     },
     {
       date: "2026-12-26T21:39", map: "Mannfield", mode: "Online", size: "2v2",
-      seconds: 331, blue: 1, orange: 4, result: "Loss", teams: [["You", "Alex"], ["Comet", "Juno"]],
+      seconds: 331, blue: 1, orange: 4, teams: [[alex, sky], [comet, juno]],
     },
     {
       date: "2026-12-26T21:30", map: "Urban Central", mode: "Online", size: "2v2",
-      seconds: 167, blue: 5, orange: 0, result: "Win", finish: "Forfeit",
-      teams: [["You", "Alex"], ["Orbit", "Zed"]],
+      seconds: 167, blue: 5, orange: 0, finish: "Forfeit",
+      teams: [[sky, alex], [orbit, zed]],
     },
     {
       date: "2026-12-24T18:05", map: "Champions Field", mode: "Private", size: "3v3",
-      seconds: 440, blue: 2, orange: 3, result: "Loss", tags: ["Scrim"],
-      teams: [["You", "Alex", "Mika"], ["Nova", "Juno", "Rex"]],
+      seconds: 440, blue: 2, orange: 3, tags: ["Scrim"],
+      teams: [[mika, sky, alex], [nova, juno, rex]],
     },
     {
       date: "2026-12-24T17:53", map: "Beckwith Park", mode: "Private", size: "3v3",
-      seconds: 343, blue: 3, orange: 1, result: "Win", tags: ["Scrim"],
-      teams: [["You", "Mika", "Rex"], ["Orbit", "Juno", "Zed"]],
+      seconds: 343, blue: 3, orange: 1, tags: ["Scrim"],
+      teams: [[sky, mika, rex], [alex, juno, zed]],
     },
     {
       date: "2026-12-24T17:41", map: "Forbidden Temple", mode: "Private", size: "3v3",
-      seconds: 324, blue: 1, orange: 2, result: "Loss", tags: ["Scrim"], favorite: true,
-      teams: [["You", "Rex", "Mika"], ["Nova", "Comet", "Zed"]],
+      seconds: 324, blue: 1, orange: 2, tags: ["Scrim"], favorite: true,
+      teams: [[nova, comet, zed], [rex, mika, sky]],
+    },
+    {
+      date: "2026-12-23T19:02", map: "Aquadome", mode: "Private", size: "2v2",
+      teams: [[nova, pixel], [alex, sky]], seconds: 220,
     },
     { date: "2026-12-21T16:12", map: "new_map_p", mode: "Online", size: "1v1", blue: 2, seconds: 302 },
     { date: "2026-12-20T20:58", map: "", mode: "", size: "", unreadable: true },
     {
       date: "2026-12-19T20:35", map: "Beckwith Park", mode: "Offline", size: "1v1",
-      seconds: 321, blue: 4, orange: 1, result: "Win", favorite: true, teams: [["You"], ["木星 · Bot"]],
+      seconds: 321, blue: 4, orange: 1, favorite: true, teams: [[sky], [{ id: "bot", name: "木星 · Bot", bot: true }]],
     },
     {
       date: "2026-12-19T20:25", map: "Aquadome", mode: "Online", size: "2v2",
-      seconds: 358, blue: 4, orange: 3, result: "Win", teams: [["You", "小さな流れ星"], ["Rex", "أفق"]],
+      seconds: 358, blue: 4, orange: 3, teams: [[sky, meteor], [rex, horizon]],
     },
     {
       date: "2026-12-19T20:16", map: "Utopia Coliseum", mode: "Online", size: "2v2",
-      seconds: 330, blue: 0, orange: 2, result: "Loss", teams: [["You", "Mika"], ["Comet", "Orbit"]],
+      seconds: 330, blue: 0, orange: 2, teams: [[sky, mika], [comet, orbit]],
     },
     { date: "2026-12-18T09:10", map: "Mannfield", mode: "Training", size: "", seconds: 90 },
   ];
@@ -104,10 +127,10 @@ export function goals(r: Replay) {
   const tally = [0, 0];
   return order.map((team, i) => {
     const names = r.teams![team]!;
-    const scorer = names[tally[team]! % names.length]!;
+    const player = names[tally[team]! % names.length]!;
     tally[team]!++;
     const at = r.finish === "Overtime" ? [42, 118, 194, 283, 369][i]!
       : Math.floor(r.seconds! * (i + 1) / (order.length + 1));
-    return { team, scorer, at, score: tally.join(" – ") };
+    return { team, scorer: player.name, scorerId: player.id, at, score: tally.join(" – ") };
   });
 }
