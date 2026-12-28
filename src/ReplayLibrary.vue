@@ -61,7 +61,7 @@ const waitingForSaves = ref(false);
 const moving = ref(false);
 const fileError = ref("");
 const movedTo = ref("");
-const resultName = computed(() => `${fileName.value.replace(/\.replay$/i, "")}.replay`);
+const resultName = computed(() => /\.replay$/i.test(fileName.value) ? fileName.value : `${fileName.value}.replay`);
 const recordsButton = useTemplateRef("recordsButton");
 const teammateChip = useTemplateRef("teammateChip");
 const settingsButton = useTemplateRef("settingsButton");
@@ -452,7 +452,7 @@ function fileAction(rename: boolean) {
   if (!details.value || loading.value || moving.value || closing) return;
   leaveInput();
   renaming.value = rename;
-  fileName.value = details.value.file.replace(/\.replay$/i, "");
+  fileName.value = details.value.file;
   fileError.value = movedTo.value = "";
   fileDialog.value?.showModal();
   if (rename) void nextTick(() => nameInput.value?.select());
@@ -464,6 +464,7 @@ async function moveFile() {
   const scan = library.value;
   if (!row || !scan || moving.value || loading.value || waitingForSaves.value || closing) return;
   const name = renaming.value ? resultName.value : null;
+  if (name === row.file) return;
   waitingForSaves.value = true;
   fileError.value = "";
   try {

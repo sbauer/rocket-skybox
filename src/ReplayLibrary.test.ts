@@ -1069,8 +1069,8 @@ test.each(["Sessions", "Table"])("renaming a file in %s keeps the filters and se
   await wrapper.get(".replay").trigger("click");
   await wrapper.get(".file-actions button").trigger("click");
   const name = wrapper.get<HTMLInputElement>(".file-dialog input");
-  expect(name.element.value).toBe("1");
-  await name.setValue("Final.replay");
+  expect(name.element.value).toBe("1.replay");
+  await name.setValue(layout === "Sessions" ? "Final" : "Final.replay");
   expect(wrapper.get(".file-dialog").text()).toContain("Save as Final.replay");
   await wrapper.get(".file-dialog form").trigger("submit");
   await flushPromises();
@@ -1087,6 +1087,19 @@ test.each(["Sessions", "Table"])("renaming a file in %s keeps the filters and se
   expect(wrapper.get(".toolbar .star").attributes("aria-pressed")).toBe("true");
   await wrapper.get("aside .primary").trigger("click");
   expect(wrapper.emitted("open")![0]![0]).toMatchObject({ path: "/d/Final.replay" });
+});
+
+test.each(["Final.replay.replay", "Final.REPLAY"])("opening Rename preserves %s until edited", async (file) => {
+  const { wrapper, list, calls } = start();
+  await list([known(1, { file, path: `/d/${file}` })]);
+  await wrapper.get(".replay").trigger("click");
+  await wrapper.get(".file-actions button").trigger("click");
+  expect(wrapper.get<HTMLInputElement>(".file-dialog input").element.value).toBe(file);
+  expect(wrapper.get(".file-dialog").text()).toContain(`Save as ${file}`);
+  expect(wrapper.get<HTMLButtonElement>(".file-dialog .primary").element.disabled).toBe(true);
+  await wrapper.get(".file-dialog form").trigger("submit");
+  await flushPromises();
+  expect(calls).toHaveLength(1);
 });
 
 test("moving waits for the focused tag and stops on a failed save", async () => {

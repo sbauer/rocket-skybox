@@ -9,7 +9,7 @@ use std::{
 use tauri::{Manager, Runtime, WebviewWindow, async_runtime::spawn_blocking};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
-use super::{Library, recordings};
+use super::{Library, Listed, recordings};
 
 const STALE: &str = "This replay is no longer in the current list. Refresh and try again";
 
@@ -24,7 +24,7 @@ pub async fn move_replay<R: Runtime>(
 ) -> Result<Option<PathBuf>, String> {
     spawn_blocking(move || {
         let library = window.state::<Library>();
-        let file = library.source(generation, &path)?;
+        let file = library.listed().source(generation, &path)?;
         let source = file.checked_path().map_err(|error| error.to_string())?;
         let (action, destination) = if let Some(name) = name {
             ("Rename", renamed(source, &name)?)
@@ -71,14 +71,15 @@ pub async fn move_replay<R: Runtime>(
 
 fn renamed(source: &Path, name: &str) -> Result<PathBuf, String> {
     let invalid = "Enter a single valid filename ending in .replay";
-    let stem = name.strip_suffix(".replay").ok_or(invalid)?;
+    let (stem, extension) = name.rsplit_once('.').ok_or(invalid)?;
     let device = stem
         .split('.')
         .next()
         .unwrap_or_default()
         .trim_end()
         .to_ascii_uppercase();
-    if stem.is_empty()
+    if !extension.eq_ignore_ascii_case("replay")
+        || stem.is_empty()
         || stem.trim() != stem
         || stem.ends_with('.')
         || stem.contains([
@@ -105,24 +106,22 @@ fn renamed(source: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(source.with_file_name(name))
 }
 
-impl Library {
+impl Listed {
     fn source(&self, generation: u64, path: &str) -> Result<Arc<recordings::Listed>, String> {
-        let list = self.listed();
-        if generation != list.current || generation != list.started {
+        if generation != self.current || generation != self.started {
             return Err(STALE.into());
         }
-        let file = list.files.get(path).ok_or(STALE)?;
+        let file = self.files.get(path).ok_or(STALE)?;
         file.clone()
             .ok_or_else(|| "This path has unreadable characters".into())
     }
+}
 
+impl Library {
     pub(crate) fn relocate(&self, generation: u64, path: &str, to: &Path) -> Result<(), String> {
-        let file = self.source(generation, path)?;
-        let source = file.checked_path().map_err(|error| error.to_string())?;
         let mut list = self.listed();
-        if list.started != generation || !list.files.contains_key(path) {
-            return Err(STALE.into());
-        }
+        let file = list.source(generation, path)?;
+        let source = file.checked_path().map_err(|error| error.to_string())?;
         rename_exclusive(source, to).map_err(|error| match error.kind() {
             io::ErrorKind::AlreadyExists => "A file with that name already exists".to_string(),
             io::ErrorKind::CrossesDevices => {
@@ -198,6 +197,10 @@ mod tests {
         assert_eq!(
             renamed(source, "Final 2.0.replay").unwrap(),
             Path::new("games/Final 2.0.replay")
+        );
+        assert_eq!(
+            renamed(source, "Final.replay.REPLAY").unwrap(),
+            Path::new("games/Final.replay.REPLAY")
         );
         for name in [
             "",
