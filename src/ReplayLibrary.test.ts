@@ -267,7 +267,10 @@ test("switching viewer updates results, session totals, filters, details and pla
   // Switch to Nova (Orange): same 3 - 2 score order, now Loss and Orange · You; selection stays.
   await selector.setValue("a:nova");
   expect(wrapper.findAll(".session")).toHaveLength(2);
-  expect(wrapper.get(".replay .score").text()).toBe("Blue 3 – Orange 2");
+  expect(wrapper.get(".replay .score").text()).toContain("Blue 3");
+  expect(wrapper.get(".replay .score").text()).toContain("Orange · You 2");
+  expect(wrapper.get(".replay .score .orange").classes()).toContain("mine");
+  expect(wrapper.get(".replay .score .blue").classes()).not.toContain("mine");
   expect(wrapper.get(".replay .result").text()).toBe("Loss");
   expect(wrapper.findAll(".session .record").map((record) => record.text())).toEqual(["0W · 2L"]);
   expect(wrapper.get("aside .stadium").text()).toContain("Orange · You");
@@ -288,12 +291,107 @@ test("switching viewer updates results, session totals, filters, details and pla
   await selector.setValue("");
   expect(wrapper.find(".session .record").exists()).toBe(false);
   expect(wrapper.get("aside .stadium").text()).not.toContain("You");
-  expect(wrapper.get(".replay .score").text()).toBe("Blue 3 – Orange 2");
+  expect(wrapper.find(".replay .score .mine").exists()).toBe(false);
+  expect(wrapper.get(".replay .score").text()).toContain("Blue 3");
+  expect(wrapper.get(".replay .score").text()).toContain("Orange 2");
+  expect(wrapper.get(".replay .score").text()).not.toContain("You");
 
   // Playback list reflects the chosen viewer too.
   await selector.setValue("a:nova");
   await wrapper.setProps({ playing: true, current: "1 /d/1.replay" });
   expect(wrapper.get(".replay .result").text()).toBe("Loss");
+});
+
+test("scores keep Blue-Orange order with team labels and viewer side markers across all views", async () => {
+  const { wrapper, list } = start();
+  const sky = { id: "a:sky", name: "Sky", team: 0, is_bot: false };
+  const nova = { id: "a:nova", name: "Nova", team: 1, is_bot: false };
+  await list([
+    readable(1, {
+      date: "2026-12-26 21-48-00",
+      blue_score: 1,
+      orange_score: 2,
+      winner: 1,
+      forfeit: true,
+      saved_by: "Sky",
+      saved_by_team: 0,
+      players: [sky, nova],
+    }),
+    readable(2, {
+      date: "2026-12-26 21-35-00",
+      blue_score: 2,
+      orange_score: null,
+      winner: null,
+      saved_by: null,
+      saved_by_team: null,
+      players: [sky],
+    }),
+  ]);
+  const selector = wrapper.get<HTMLSelectElement>('[aria-label="Viewing as"]');
+
+  const checkMarked = (side: "blue" | "orange" | null, tag: string) => {
+    const score = wrapper.findAll(".replay .score")[0]!;
+    expect(score.get(".ff").text()).toBe("FF");
+    expect(score.get(".blue .team").text()).toBe("B");
+    expect(score.get(".orange .team").text()).toBe("O");
+    expect(score.get(".blue").text()).toContain("1");
+    expect(score.get(".orange").text()).toContain("2");
+    expect(score.get(".blue").classes().includes("mine")).toBe(side === "blue");
+    expect(score.get(".orange").classes().includes("mine")).toBe(side === "orange");
+    if (side === "blue") {
+      expect(score.get(".blue .hidden").text()).toBe(`Blue · ${tag}`);
+      expect(score.get(".orange .hidden").text()).toBe("Orange");
+      expect(score.attributes("title")).toBe(`Forfeit · Blue · ${tag} 1 – Orange 2`);
+    } else if (side === "orange") {
+      expect(score.get(".blue .hidden").text()).toBe("Blue");
+      expect(score.get(".orange .hidden").text()).toBe(`Orange · ${tag}`);
+      expect(score.attributes("title")).toBe(`Forfeit · Blue 1 – Orange · ${tag} 2`);
+    } else {
+      expect(score.get(".blue .hidden").text()).toBe("Blue");
+      expect(score.get(".orange .hidden").text()).toBe("Orange");
+      expect(score.attributes("title")).toBe("Forfeit · Blue 1 – Orange 2");
+    }
+    // Partial score stays 2 – ? without becoming 2 – 0.
+    const partial = wrapper.findAll(".replay .score")[1]!;
+    expect(partial.get(".blue").text()).toContain("2");
+    expect(partial.get(".orange").text()).toContain("?");
+    expect(partial.get(".orange").text()).not.toContain("0");
+  };
+
+  // No viewer: no side marker.
+  checkMarked(null, "");
+
+  // Blue viewer: same 1 – 2 score order, Loss, Blue marked as You.
+  await selector.setValue("a:sky");
+  expect(wrapper.findAll(".replay .result")[0]!.text()).toBe("Loss");
+  checkMarked("blue", "You");
+
+  // Orange viewer: same 1 – 2 score order, Win, Orange marked as You; unknown-side match unmarked.
+  await selector.setValue("a:nova");
+  expect(wrapper.findAll(".replay .result")[0]!.text()).toBe("Win");
+  checkMarked("orange", "You");
+  expect(wrapper.findAll(".replay .score")[1]!.find(".mine").exists()).toBe(false);
+
+  // Table layout shows B–O heading and keeps markers.
+  await wrapper.get(".switch button:last-child").trigger("click");
+  expect(wrapper.get(".headings").text()).toContain("Score (B–O)");
+  checkMarked("orange", "You");
+
+  // Details pane highlights the viewer's side.
+  await wrapper.findAll(".replay")[0]!.trigger("click");
+  expect(wrapper.findAll("aside .stadium > div")[0]!.classes()).not.toContain("mine");
+  expect(wrapper.findAll("aside .stadium > div")[1]!.classes()).toContain("mine");
+  expect(wrapper.get("aside .stadium").text()).toContain("Orange · You");
+
+  // Replay saver perspective marks Saver on Blue.
+  await selector.setValue("saver");
+  checkMarked("blue", "Saver");
+  expect(wrapper.findAll("aside .stadium > div")[0]!.classes()).toContain("mine");
+  expect(wrapper.findAll("aside .stadium > div")[1]!.classes()).not.toContain("mine");
+
+  // Compact playback list preserves labels and markers.
+  await wrapper.setProps({ playing: true, current: "1 /d/1.replay" });
+  checkMarked("blue", "Saver");
 });
 
 test("teammate records open exactly the decided games together across layouts and playback", async () => {
@@ -1484,7 +1582,7 @@ test("table column headings sort Played, Replay, Result and Length with aria-sor
   expect(headingsRow.attributes("role")).toBe("row");
   const columnHeaders = headingsRow.findAll('[role="columnheader"]');
   expect(columnHeaders.map((h) => h.text())).toEqual([
-    "Played", "Replay", "Players", "Result", "Score", "Length", "Favorite",
+    "Played", "Replay", "Players", "Result", "Score (B–O)", "Length", "Favorite",
   ]);
   // Every data row spans the 6 replay columns plus a dedicated Favorite cell.
   const firstDataRow = wrapper.findAll('li[role="row"]')[1]!;
@@ -1498,7 +1596,7 @@ test("table column headings sort Played, Replay, Result and Length with aria-sor
   expect(sortButtons.every((b) => b.attributes("aria-sort") === undefined)).toBe(true);
   // Players, Score and Favorite remain non-sortable static headings.
   expect(columnHeaders.filter((h) => h.attributes("aria-sort") === undefined).map((s) => s.text()))
-    .toEqual(["Players", "Score", "Favorite"]);
+    .toEqual(["Players", "Score (B–O)", "Favorite"]);
 
   const files = () => wrapper.findAll(".replay").map((row) => row.attributes("title"));
   const menu = wrapper.get<HTMLSelectElement>('[aria-label="Sort by"]');
