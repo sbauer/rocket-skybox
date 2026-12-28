@@ -1,6 +1,6 @@
 // What the list shows for each replay, and how it is searched. Everything here can
 // come from files of other people, so show it only as text.
-import type { LibraryReplay } from "./library";
+import type { LibraryPlayer, LibraryReplay } from "./library";
 import { mapName } from "./maps";
 
 export interface RowPlayer {
@@ -14,7 +14,7 @@ export interface RowTeam {
   label: string;
   team: 0 | 1 | null;
   names: string[];
-  players: { id: string | null; label: string }[];
+  players: { id: string | null; label: string; stats: LibraryPlayer }[];
 }
 
 /** One row of the list. */
@@ -155,7 +155,7 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
     const display = playerName && bot ? `${playerName} (bot)` : playerName ?? "?";
     players.push({ id, name: playerName ?? "", team: teamIndex, bot });
     team.names.push(display);
-    team.players.push({ id, label: display });
+    team.players.push({ id, label: display, stats: player });
   }
   const teams = [blueTeam, orangeTeam, other].filter((team) => team.names.length > 0);
   const rosterTruncated = rawPlayers.length < replay.players.length;
@@ -164,7 +164,7 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
       label: "More players",
       team: null,
       names: ["…"],
-      players: [{ id: null, label: "…" }],
+      players: [],
     });
   }
   const { blue_score: blue, orange_score: orange } = replay;

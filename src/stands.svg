@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 154" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".3">
+      <stop stop-color="#084b9b"/><stop offset=".45" stop-color="#0f203f"/>
+      <stop offset=".6" stop-color="#17243c"/><stop offset="1" stop-color="#9b461d"/>
+    </linearGradient>
+    <linearGradient id="turf" x2="0" y2="1">
+      <stop stop-color="#263f59"/><stop offset="1" stop-color="#101f35"/>
+    </linearGradient>
+    <pattern id="seats" width="12" height="6" patternUnits="userSpaceOnUse">
+      <path stroke="#abc5fb" stroke-width="1.5" opacity=".6" d="M0 0h4m2 3h2m2-3h1"/>
+    </pattern>
+    <g id="stand">
+      <path fill="#070e20" opacity=".65" d="M0 36Q60 102 220 102v25H0z"/>
+      <path fill="url(#seats)" d="M0 54Q60 107 220 107v16H0z"/>
+      <path fill="none" stroke="#fff" opacity=".45" d="M0 29Q60 98 220 98M0 86Q64 114 220 114"/>
+      <path fill="none" stroke="#fff" stroke-width="3" stroke-dasharray="2 2" d="M0 38Q30 69 83 82"/>
+      <path fill="none" stroke="currentColor" stroke-width="4" d="M0 102Q72 118 220 118"/>
+      <path fill="currentColor" opacity=".25" d="M0 35 136 121H80L0 61z"/>
+    </g>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h440v154H0z"/>
+  <use href="#stand" color="#31acff"/><use href="#stand" transform="translate(440 0) scale(-1 1)" color="#ff8939"/>
+  <path fill="url(#turf)" d="M0 113Q220 131 440 113v41H0z"/>
+  <g fill="none" stroke="#adc9ed" opacity=".35">
+    <path d="M220 122v32M85 120l-78 34m348-34 78 34M0 128Q220 141 440 128"/>
+    <ellipse cx="220" cy="135" rx="68" ry="8"/>
+  </g>
+</svg>

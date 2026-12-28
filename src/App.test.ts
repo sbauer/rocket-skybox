@@ -441,6 +441,7 @@ test("closes only after the last changes are saved", async () => {
   const wrapper = mount(App, { attachTo: document.body });
   await flushPromises();
   await wrapper.get(".replay").trigger("click");
+  await wrapper.get(".organize button").trigger("click");
   // It is not even added yet.
   const input = wrapper.get<HTMLInputElement>(".edits input[list]");
   input.element.focus();
@@ -484,6 +485,7 @@ test("a tag that is typed while the window waits to close is saved too", async (
   const wrapper = mount(App, { attachTo: document.body });
   await flushPromises();
   await wrapper.get(".replay").trigger("click");
+  await wrapper.get(".organize button").trigger("click");
   await wrapper.get("li .star").trigger("click");
   await emit("tauri://close-requested");
   const input = wrapper.get<HTMLInputElement>(".edits input[list]");
