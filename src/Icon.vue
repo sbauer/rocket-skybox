@@ -7,16 +7,17 @@ const paths = {
   sessions: "M3 4h18M3 9h7v11H3zM14 9h7v11h-7z",
   play: "M6 3l14 9-14 9z",
   back: "M20 12H4m7-7-7 7 7 7",
+  star: "M12 3l2.8 5.8 6.2.9-4.5 4.4 1.1 6.3L12 17.4l-5.6 3 1.1-6.3L3 9.7l6.2-.9z",
   close: "M6 6l12 12M18 6 6 18",
   panel: "M3 4h18v16H3zM10 4v16",
   folder: "M2 6V4h7l3 3h10v13H2V6z",
 };
-defineProps<{ name: keyof typeof paths }>();
+defineProps<{ name: keyof typeof paths; solid?: boolean }>();
 </script>
 
 <template>
   <svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8"
-    stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true">
+    stroke-linecap="round" stroke-linejoin="round" :fill="solid ? 'currentColor' : 'none'" aria-hidden="true">
     <path :d="paths[name]" />
   </svg>
 </template>

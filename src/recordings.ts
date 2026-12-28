@@ -29,8 +29,11 @@ export const LIMITS = { note: 10_000, name: 200, tag: 50, tags: 50 };
 
 /** What both functions throw. Show the message only as text. */
 export interface RecordingError {
-  /** With `outdated`, `listReplays` was called again. Ignore it, and ask again after that. */
-  kind: "outdated" | "other";
+  /**
+   * With `outdated`, `listReplays` was called again. Ignore it, and ask again after that.
+   * With `replaced`, the saved note or name is not the `before` of this edit.
+   */
+  kind: "outdated" | "replaced" | "other";
   message: string;
 }
 
@@ -38,9 +41,16 @@ export interface RecordingError {
  * Reads what was added to the replays in the current list, by their `recording`. One that is
  * missing has nothing. With `error`, or if this throws, that is not known, so don't show it
  * as nothing. This can take long, so show the list before. Throws a `RecordingError`.
+ *
+ * `drafts` are recordings with changes that are not saved. The result has these too, also if
+ * they are not in the list anymore. A file without an ID gets a new key in every list, and
+ * `moved` has the new ones of drafts, if a file with the same content is in the list.
  */
-export function listEdits(): Promise<Record<string, SavedEdits | { error: string }>> {
-  return invoke("list_edits");
+export function listEdits(drafts: string[]): Promise<{
+  edits: Record<string, SavedEdits | { error: string }>;
+  moved: Record<string, string>;
+}> {
+  return invoke("list_edits", { drafts });
 }
 
 /**
@@ -50,7 +60,10 @@ export function listEdits(): Promise<Record<string, SavedEdits | { error: string
  *
  * Wait for it before the next edit of the same recording, because two at once can be saved
  * in any order. Throws a `RecordingError`, and then nothing was saved.
+ *
+ * `before` is the note or name that the user saw as saved. If there is another one now, it
+ * is not replaced.
  */
-export function editRecording(recording: string, change: Edit): Promise<SavedEdits> {
-  return invoke<SavedEdits>("edit_recording", { recording, change });
+export function editRecording(recording: string, change: Edit, before?: string): Promise<SavedEdits> {
+  return invoke<SavedEdits>("edit_recording", { recording, change, before });
 }

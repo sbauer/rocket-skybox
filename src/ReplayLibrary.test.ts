@@ -2,6 +2,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { afterEach, expect, test } from "vitest";
 import type { LibraryReplay } from "./library";
+import type { Edit, SavedEdits } from "./recordings";
 import ReplayLibrary from "./ReplayLibrary.vue";
 import "./style.css";
 import { unknownMatch } from "../tests/library";
@@ -60,12 +61,25 @@ interface Call {
   fail: (error: unknown) => Promise<void>;
 }
 
-/** The test answers each command when it wants to. */
-function start(props: { busy?: boolean; current?: string } = {}) {
+interface Saving {
+  recording: string;
+  change: Edit;
+}
+
+/** How the app answers for stars and notes. Without this, there are none. */
+interface Edits {
+  list: () => unknown;
+  edit: (saving: Saving) => unknown;
+}
+
+/** The test answers each other command when it wants to. */
+function start(props: { busy?: boolean; current?: string } = {}, app: Partial<Edits> = {}) {
   const calls: Call[] = [];
   mockIPC(
-    (command) =>
-      new Promise((resolve, reject) => {
+    (command, payload) =>
+      command === "list_edits" ? Promise.resolve((app.list ?? (() => ({})))()).then((edits) => ({ edits, moved: {} }))
+      : command === "edit_recording" ? app.edit!(payload as unknown as Saving)
+      : new Promise((resolve, reject) => {
         calls.push({
           command,
           answer: async (result) => {
@@ -1033,4 +1047,257 @@ test("filtering out the middle games keeps one session and a shared selection in
   await wrapper.get(".toolbar select").setValue("true");
   expect(wrapper.findAll(".replay")[1]!.attributes("aria-current")).toBe("true");
   expect(wrapper.emitted("open")).toBeUndefined();
+});
+
+const saved = (fields: Partial<SavedEdits> = {}): SavedEdits =>
+  ({ favorite: false, note: "", name: "", tags: [], revision: 1, ...fields });
+
+const known = (position: number, fields: object = {}) =>
+  readable(position, { recording: `r:${position}`, ...fields });
+
+test("shows and finds what was saved, in both views", async () => {
+  const { wrapper, list, titles } = start({}, {
+    list: () => ({
+      "r:1": saved({ favorite: true, name: HOSTILE, tags: ["Clutch"] }),
+      "r:3": saved({ note: "Watch the (backpass)! at 1:30 by O'Neil", tags: ["Scrim", "#game-7"] }),
+    }),
+  });
+  await list([known(1), known(2), known(3)]);
+  await flushPromises();
+  const search = wrapper.get("input[type=search]");
+  for (const layout of ["Sessions", "Table"]) {
+    await wrapper.findAll(".switch button").find((button) => button.text() === layout)!.trigger("click");
+    expect(titles()).toEqual([HOSTILE, "Beckwith Park", "Sovereign Heights"]);
+    expect(wrapper.findAll(".replay")[0]!.text()).toContain("Sovereign Heights");
+    expect(wrapper.findAll("li .star").map((star) => star.attributes("aria-pressed")))
+      .toEqual(["true", "false", "false"]);
+    await wrapper.get(".toolbar .star").trigger("click");
+    expect(titles()).toEqual([HOSTILE]);
+    await wrapper.get(".chips button").trigger("click");
+    for (const [query, count] of [["backpass", 1], ["clutch", 1], ["scrim watch", 1], ["backpass clutch", 0],
+      ["(backpass)!", 1], ["game-7", 1], ["7", 1], ["#game", 1], ["o'neil", 1], ["1:30", 1]] as const) {
+      await search.setValue(query);
+      expect(titles(), query).toHaveLength(count);
+    }
+    await search.setValue("");
+  }
+  expect(wrapper.find("img").exists()).toBe(false);
+  await wrapper.get("select[aria-label=Tag]").setValue("Scrim");
+  expect(titles()).toEqual(["Sovereign Heights"]);
+  expect(wrapper.get(".chips").text()).toContain("Tag: Scrim");
+});
+
+test("saves each edit at once and shows what the app confirmed", async () => {
+  const edits: Saving[] = [];
+  let state = saved();
+  const { wrapper, list } = start({}, {
+    edit: (saving) => {
+      edits.push(saving);
+      const { change } = saving;
+      state = "addTag" in change ? { ...state, tags: ["Clutch"] }
+        : "removeTag" in change ? { ...state, tags: [] } : { ...state, ...change };
+      return state;
+    },
+  });
+  await list([known(1), known(2)]);
+  await flushPromises();
+  await wrapper.findAll(".replay")[1]!.trigger("click");
+  const panel = wrapper.get(".edits");
+  expect(panel.get("small").text()).toBe("");
+  await panel.get("textarea").setValue("a\nb");
+  await panel.get("input").setValue("Final");
+  const tag = panel.get("input[list]");
+  await tag.setValue(" clutch ");
+  await tag.trigger("keydown", { key: "Enter" });
+  await flushPromises();
+  expect(panel.get("small").text()).toBe("Saved");
+  expect(wrapper.get(".tags").text()).toBe("Clutch");
+  expect(wrapper.get("aside h2").text()).toBe("Final");
+  await tag.setValue("CLUTCH,");
+  await wrapper.get(".tags button").trigger("click");
+  await wrapper.get("aside .star").trigger("click");
+  await flushPromises();
+  expect(edits.map(({ change }) => change)).toEqual([
+    { note: "a\nb" }, { name: "Final" }, { addTag: "clutch" }, { removeTag: "Clutch" }, { favorite: true },
+  ]);
+  expect(new Set(edits.map(({ recording }) => recording))).toEqual(new Set(["r:2"]));
+  expect(wrapper.findAll("li .star")[1]!.attributes("aria-pressed")).toBe("true");
+});
+
+test("keeps the replay open while it is edited out of the search and filters", async () => {
+  let state = saved({ favorite: true, note: "first" });
+  const { wrapper, list, titles } = start({}, {
+    list: () => ({ "r:1": state, "r:2": state }),
+    edit: ({ change }) => (state = { ...state, ...change }),
+  });
+  await list([known(1), known(2)]);
+  await flushPromises();
+  await wrapper.get(".toolbar .star").trigger("click");
+  await wrapper.get("input[type=search]").setValue("first");
+  await wrapper.get(".replay").trigger("click");
+  await wrapper.get("textarea").setValue("other");
+  await wrapper.get("aside .star").trigger("click");
+  await flushPromises();
+  expect(titles()).toHaveLength(2);
+  expect(wrapper.get("textarea").element.value).toBe("other");
+  // It is not found anymore after the next selection.
+  await wrapper.findAll(".replay")[1]!.trigger("click");
+  expect(titles()).toHaveLength(1);
+});
+
+test("a star that can't be saved goes back, and a note stays", async () => {
+  let works = false;
+  const { wrapper, list } = start({}, {
+    edit: ({ change }) => {
+      if (!works) throw { kind: "other", message: "The disk is full" };
+      return saved(change as object);
+    },
+  });
+  await list([known(1), known(2)]);
+  await flushPromises();
+  await wrapper.get("li .star").trigger("click");
+  await flushPromises();
+  expect(wrapper.get("li .star").attributes("aria-pressed")).toBe("false");
+  expect(wrapper.get("li .star").attributes("title")).toContain("Not saved: The disk is full");
+  await wrapper.findAll(".replay")[1]!.trigger("click");
+  await wrapper.get("textarea").setValue("my text");
+  await flushPromises();
+  expect(wrapper.get(".notice").text()).toContain("Changes to 2 replays are not saved. The disk is full");
+  // Also after another replay was selected.
+  await wrapper.get(".replay").trigger("click");
+  await wrapper.findAll(".replay")[1]!.trigger("click");
+  expect(wrapper.get("textarea").element.value).toBe("my text");
+  works = true;
+  await wrapper.get(".notice button").trigger("click");
+  await flushPromises();
+  expect(wrapper.find(".notice").exists()).toBe(false);
+  expect(wrapper.get("li .star").attributes("aria-pressed")).toBe("true");
+  expect(wrapper.get("textarea").element.value).toBe("my text");
+});
+
+test("does not show unknown edits as nothing", async () => {
+  let answer = (_result: unknown) => {};
+  let fail = (_error: unknown) => {};
+  const { wrapper, list } = start({}, {
+    list: () => new Promise((resolve, reject) => { answer = resolve; fail = reject; }),
+  });
+  await list([known(1), known(2), readable(3)]);
+  await flushPromises();
+  expect(wrapper.findAll(".replay")).toHaveLength(3);
+  // Without a safe identity, there is no star.
+  expect(wrapper.findAll("li .star")).toHaveLength(2);
+  expect(wrapper.get("li .star").attributes()).toMatchObject({ "aria-disabled": "true", title: "Loading stars..." });
+  await wrapper.get("li .star").trigger("click");
+  await wrapper.get(".toolbar .star").trigger("click");
+  expect(wrapper.get(".message").text()).toContain("Loading stars and tags...");
+  fail({ kind: "other", message: "The database is damaged" });
+  await flushPromises();
+  expect(wrapper.get(".notice").text()).toContain("not available. The database is damaged");
+  expect(wrapper.get(".message").text()).toContain("not available");
+  await wrapper.get(".notice button").trigger("click");
+  answer({ "r:1": { error: "The file changed" } });
+  await flushPromises();
+  await wrapper.get(".chips button").trigger("click");
+  expect(wrapper.find(".notice").exists()).toBe(false);
+  const [first, second] = wrapper.findAll("li .star");
+  expect(first!.attributes("title")).toBe("Stars are not available: The file changed");
+  expect(second!.attributes("aria-disabled")).toBe("false");
+  await wrapper.get(".replay").trigger("click");
+  expect(wrapper.get(".edits").text()).toContain("The file changed");
+  expect(wrapper.find("textarea").exists()).toBe(false);
+  await wrapper.findAll(".replay")[2]!.trigger("click");
+  expect(wrapper.get(".edits").text()).toContain("can't recognize");
+});
+
+test("only a button that names the text replaces one that changed", async () => {
+  const calls: Edit[] = [];
+  let error: unknown = { kind: "other", message: "Database locked" };
+  let state = saved({ name: HOSTILE, note: "one" });
+  const { wrapper, list } = start({}, {
+    list: () => ({ "r:1": state }),
+    edit: ({ change }) => {
+      calls.push(change);
+      if (error) throw error;
+      return (state = { ...state, ...change });
+    },
+  });
+  await list([known(1), known(2)]);
+  await flushPromises();
+  await wrapper.get("li .star").trigger("click");
+  await flushPromises();
+  state = { ...state, note: "newer note" };
+  error = { kind: "replaced", message: "changed" };
+  await wrapper.get(".replay").trigger("click");
+  await wrapper.get("textarea").setValue("one!");
+  await flushPromises();
+  expect(wrapper.get(".notice").text()).toContain("Database locked");
+  expect(wrapper.findAll(".edits .error").map((item) => item.text())).toEqual([
+    expect.stringContaining("Database locked"), expect.stringContaining("the saved note changed"),
+  ]);
+  error = null;
+  await wrapper.get(".notice button").trigger("click");
+  await flushPromises();
+  expect(calls).toEqual([{ favorite: true }, { note: "one!" }, { favorite: true }]);
+  // The dialog before closing has the same text and button.
+  await (wrapper.vm as unknown as { mayClose: () => Promise<boolean> }).mayClose();
+  await flushPromises();
+  for (const place of [".notice", "[aria-labelledby=unsaved-title]"]) {
+    expect(wrapper.get(place).text()).toContain(`The saved note of \u2068${HOSTILE}\u2069 changed`);
+    expect(wrapper.get(place).text()).toContain("Replace saved note");
+    expect(wrapper.get(place).text()).not.toContain("Try again");
+  }
+  await wrapper.get("[aria-labelledby=unsaved-title] .primary").trigger("click");
+  await flushPromises();
+  expect(state).toMatchObject({ favorite: true, note: "one!" });
+  expect(wrapper.emitted("close")).toHaveLength(1);
+  expect(wrapper.find(".notice").exists()).toBe(false);
+});
+
+test("says which replays a filter can't judge", async () => {
+  let result: Record<string, unknown> = { "r:1": { error: "The file changed" } };
+  const { wrapper, list } = start({}, { list: () => result });
+  await list([known(1), known(2)]);
+  await flushPromises();
+  expect(wrapper.find(".notice").exists()).toBe(false);
+  await wrapper.get(".toolbar .star").trigger("click");
+  expect(wrapper.get(".notice").text()).toContain("1 replay could be missing here");
+  expect(wrapper.get(".notice").text()).toContain("The file changed");
+  expect(wrapper.get(".message").text()).toContain("No other replay matches");
+  // Also beside replays that match.
+  result = { ...result, "r:2": saved({ favorite: true }) };
+  await wrapper.get(".notice button").trigger("click");
+  await flushPromises();
+  expect(wrapper.findAll(".replay")).toHaveLength(1);
+  expect(wrapper.get(".notice").text()).toContain("1 replay could be missing here");
+  result = { "r:1": saved({ favorite: true }) };
+  await wrapper.get(".notice button").trigger("click");
+  await flushPromises();
+  expect(wrapper.find(".notice").exists()).toBe(false);
+  // A search looks at names, tags and notes too, but not in a replay that it found anyway.
+  result = { "r:1": { error: "The file changed" } };
+  await wrapper.get(".toolbar .star").trigger("click");
+  await wrapper.get(".refresh").trigger("click");
+  await list([known(1), known(2)]);
+  await flushPromises();
+  await wrapper.get(".search input").setValue("sovereign");
+  expect(wrapper.find(".notice").exists()).toBe(false);
+  await wrapper.get(".search input").setValue("beckwith");
+  expect(wrapper.get(".notice").text()).toContain("1 replay could be missing here");
+});
+
+test("keys work on the star and in the note", async () => {
+  const { wrapper, list } = start({}, { edit: ({ change }) => saved(change as object) });
+  await list([known(1), known(2)]);
+  await flushPromises();
+  const star = wrapper.get<HTMLButtonElement>("li .star");
+  star.element.focus();
+  await star.trigger("keydown", { key: "Enter" });
+  expect(wrapper.emitted("open")).toBeUndefined();
+  await star.trigger("keydown", { key: "ArrowRight" });
+  expect(document.activeElement).toBe(wrapper.findAll(".replay")[1]!.element);
+  await wrapper.get(".replay").trigger("click");
+  const note = wrapper.get("textarea");
+  note.element.focus();
+  await note.trigger("keydown", { key: "/" });
+  expect(document.activeElement).toBe(note.element);
 });

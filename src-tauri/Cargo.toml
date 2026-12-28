@@ -19,3 +19,8 @@ tauri-plugin-window-state = "2.5.1"
 
 [dev-dependencies]
 tauri = { version = "2.13.1", features = ["test"] }
+
+# macOS only allows menus on the main thread, which the usual tests don't use.
+[[test]]
+name = "mac_menu"
+harness = false

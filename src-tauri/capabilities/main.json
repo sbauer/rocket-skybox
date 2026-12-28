@@ -6,6 +6,7 @@
   "permissions": [
     "core:app:allow-version",
     "core:event:allow-listen",
+    "core:window:allow-destroy",
     "allow-open-replay",
     "allow-open-dropped-replay",
     "allow-list-replays",

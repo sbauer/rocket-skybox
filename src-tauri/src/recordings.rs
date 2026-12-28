@@ -361,6 +361,7 @@ impl Serialize for Error {
         }
         let kind = match self {
             Self::Outdated => "outdated",
+            Self::Store(store::Error::Replaced) => "replaced",
             _ => "other",
         };
         let message = self.to_string();
@@ -455,16 +456,28 @@ pub enum Found {
     },
 }
 
+#[derive(Serialize)]
+pub struct CurrentEdits {
+    edits: Edits,
+    /// The keys that some of the `drafts` have in the current list.
+    moved: HashMap<String, String>,
+}
+
 /// Reads what the user added to the replays in the current list.
+///
+/// `drafts` are keys from this or earlier lists for which the window has a change that is
+/// not saved. What was added to them is in the result too, even if they are not listed.
 #[tauri::command]
-pub async fn list_edits<R: Runtime>(window: WebviewWindow<R>) -> Result<Edits, Error> {
+pub async fn list_edits<R: Runtime>(
+    window: WebviewWindow<R>,
+    drafts: Vec<String>,
+) -> Result<CurrentEdits, Error> {
     spawn_blocking(move || {
         let path = database_file(&window)?;
-        edits(
-            &window.state::<Library>(),
-            &window.state::<Database>(),
-            &path,
-        )
+        let library = window.state::<Library>();
+        let (moved, gone) = find_drafts(&library, drafts)?;
+        let edits = edits(&library, &window.state::<Database>(), &path, gone)?;
+        Ok(CurrentEdits { edits, moved })
     })
     .await
     .map_err(|error| Error::Failed(error.to_string()))?
@@ -483,21 +496,25 @@ pub enum Change {
 
 /// Saves one change, and returns all that the recording has now.
 ///
-/// `recording` is a key from a list. A caller can't choose a file or an identity.
+/// `recording` is a key from a list. A caller can't choose a file or an identity. With
+/// `before`, a note or name is only saved if this is the one that it replaces.
 #[tauri::command]
 pub async fn edit_recording<R: Runtime>(
     window: WebviewWindow<R>,
     recording: String,
     change: Change,
+    before: Option<String>,
 ) -> Result<Annotations, Error> {
     spawn_blocking(move || {
         let path = database_file(&window)?;
-        let change = match &change {
-            Change::Favorite(on) => Edit::Favorite(*on),
-            Change::Note(text) => Edit::Note(text),
-            Change::Name(text) => Edit::Name(text),
-            Change::AddTag(tag) => Edit::AddTag(tag),
-            Change::RemoveTag(tag) => Edit::RemoveTag(tag),
+        let change = match (&change, &before) {
+            (Change::Favorite(on), _) => Edit::Favorite(*on),
+            (Change::Note(text), None) => Edit::Note(text),
+            (Change::Note(text), Some(before)) => Edit::NoteAfter(before, text),
+            (Change::Name(text), None) => Edit::Name(text),
+            (Change::Name(text), Some(before)) => Edit::NameAfter(before, text),
+            (Change::AddTag(tag), _) => Edit::AddTag(tag),
+            (Change::RemoveTag(tag), _) => Edit::RemoveTag(tag),
         };
         edit(
             &window.state::<Library>(),
@@ -511,11 +528,68 @@ pub async fn edit_recording<R: Runtime>(
     .map_err(|error| Error::Failed(error.to_string()))?
 }
 
-fn edits(library: &Library, database: &Database, path: &Path) -> Result<Edits, Error> {
+type Recordings = Vec<(String, Arc<Listed>)>;
+
+/// Finds the new keys of drafts for files without an ID, which get another key in each
+/// list. Only the same content counts. Also returns the drafts that are not listed anymore.
+fn find_drafts(
+    library: &Library,
+    drafts: Vec<String>,
+) -> Result<(HashMap<String, String>, Recordings), Error> {
+    let (mut moved, mut gone) = (HashMap::new(), Vec::new());
+    let (number, listed) = library.recordings();
+    for draft in drafts {
+        if listed.iter().any(|(key, _)| *key == draft) {
+            continue;
+        }
+        let copies = library.copies(&draft);
+        let Some(replay) = copies.first() else {
+            continue;
+        };
+        let mut found = None;
+        if let (None, Some(file)) = (&replay.id, &replay.file) {
+            let size = |file: &ListedFile| file.stamp.as_ref().map(|stamp| stamp.file.size);
+            let mut same: Vec<_> = listed
+                .iter()
+                .filter_map(|(key, other)| Some((key, other.file.as_ref()?)))
+                .filter(|(_, other)| size(other) == size(file))
+                .collect();
+            // Usually the file is still there. Then no other one has to be read.
+            same.sort_by_key(|(_, other)| other.path != file.path);
+            for (key, other) in same {
+                if !library.is_current(number) {
+                    return Err(Error::Outdated);
+                }
+                let (Ok(one), Ok(two)) = (file.fingerprint(), other.fingerprint()) else {
+                    continue;
+                };
+                if one == two {
+                    found = Some(key.clone());
+                    break;
+                }
+            }
+        }
+        match found {
+            Some(key) => {
+                moved.insert(draft, key);
+            }
+            None => gone.push((draft, replay.clone())),
+        }
+    }
+    Ok((moved, gone))
+}
+
+/// Reads the edits of the current list, and of these recordings that are not in it.
+fn edits(
+    library: &Library,
+    database: &Database,
+    path: &Path,
+    gone: Recordings,
+) -> Result<Edits, Error> {
     let mut edits = Edits::new();
     let (number, listed) = library.recordings();
     let store = database.open_existing(path)?;
-    for (key, replay) in listed {
+    for (key, replay) in listed.into_iter().chain(gone) {
         // Reading many files can take long, and the user can choose another folder.
         if !library.is_current(number) {
             return Err(Error::Outdated);
@@ -726,7 +800,7 @@ mod tests {
         }
 
         fn edits(&self) -> Result<Edits, Error> {
-            edits(&self.library, &self.database, &self.path)
+            edits(&self.library, &self.database, &self.path, Vec::new())
         }
 
         fn edit(&self, key: &str, change: Edit) -> Result<i64, Error> {
@@ -1156,6 +1230,38 @@ mod tests {
     }
 
     #[test]
+    fn drafts_follow_the_content_of_the_file() {
+        let test = Test::new("recordings drafts");
+        for (file, content) in [("a", "one"), ("b", "two"), ("c", "six"), ("d", "D1:d")] {
+            test.write(&format!("{file}.replay"), content);
+        }
+        let old = test.list();
+        let old = |file: &str| old[file].clone().unwrap();
+        let files = ["a.replay", "b.replay", "c.replay", "d.replay"];
+        for file in files {
+            test.edit(&old(file), Edit::Note(file)).unwrap();
+        }
+        // `a` was moved, `b` is another recording now, `c` is gone, and `d` has an ID.
+        let at = |file: &str| test.replays.join(file);
+        fs::rename(at("a.replay"), at("moved.replay")).unwrap();
+        fs::remove_file(at("c.replay")).unwrap();
+        test.write("b.replay", "new");
+        let new = test.list();
+        let mut drafts: Vec<_> = files.iter().map(|file| old(file)).collect();
+        drafts.push("r:unknown".into());
+        let (moved, gone) = find_drafts(&test.library, drafts).unwrap();
+        let expected = [(old("a.replay"), new["moved.replay"].clone().unwrap())];
+        assert_eq!(moved, HashMap::from(expected));
+        let edits = edits(&test.library, &test.database, &test.path, gone).unwrap();
+        for file in ["b.replay", "c.replay", "d.replay"] {
+            let found = edits.get(&old(file));
+            assert!(matches!(found, Some(Found::Saved(saved)) if saved.note == file));
+        }
+        assert!(!edits.contains_key(new["b.replay"].as_ref().unwrap()));
+        test.end();
+    }
+
+    #[test]
     fn only_safe_identities_are_used() {
         let before = Before::new([].iter());
         let new = |id, path| Listed::new(id, path, None, &before);
@@ -1215,7 +1321,7 @@ mod tests {
         assert_eq!(test.edits().unwrap().len(), 1);
         // Also right after the app has started.
         let start = std::time::Instant::now();
-        let edits = edits(&test.library, &Database::default(), &test.path);
+        let edits = edits(&test.library, &Database::default(), &test.path, Vec::new());
         assert_eq!(edits.unwrap().len(), 1);
         assert!(start.elapsed() < Duration::from_secs(1));
         drop(other);

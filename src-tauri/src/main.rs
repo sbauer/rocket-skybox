@@ -2,17 +2,30 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod library;
+#[cfg(target_os = "macos")]
+mod mac_menu;
 mod recordings;
 mod replay;
 mod rocket;
 mod sha256;
 mod store;
 
+#[cfg(target_os = "macos")]
+use tauri::Manager as _;
 use tauri::{DragDropEvent, WindowEvent};
 use tauri_plugin_window_state::StateFlags;
 
 fn main() {
-    set_up(tauri::Builder::default())
+    let builder = set_up(tauri::Builder::default());
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(mac_menu::create).on_menu_event(|app, event| {
+        if event.id() == mac_menu::QUIT {
+            for window in app.webview_windows().values() {
+                let _ = window.close();
+            }
+        }
+    });
+    builder
         .run(context())
         .expect("Rocket Skybox could not start");
 }
@@ -252,7 +265,8 @@ mod tests {
             .list(&settings, |_| Ok(list.to_string().into_bytes()));
         let list = serde_json::to_value(list.unwrap()).unwrap();
         let key = list["replays"][0]["recording"].as_str().unwrap();
-        let edits = || call(&window, "list_edits", json!({})).unwrap();
+        let edits =
+            || call(&window, "list_edits", json!({ "drafts": [] })).unwrap()["edits"].clone();
         assert_eq!(edits(), json!({}));
         assert!(!folder.join("library.sqlite3").exists());
 
