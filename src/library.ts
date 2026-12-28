@@ -52,8 +52,8 @@ export interface ReadableReplay extends ReplayFile {
   replay_id: string | null;
   /**
    * The key of the recording, for `src/recordings.ts`. With an Id, copies share it and it
-   * is the same in every list. Without one, it is another key in every list, but the one
-   * before still belongs to the file as it was then. It is null if the recording can't be
+   * is the same in every list. Without one, it is another key in every list, but the ones
+   * of the last few lists still belong to the file as it was then. It is null if the recording can't be
    * recognized for sure, because the path has U+FFFD and there is no Id. Then nothing can
    * be added to it.
    */

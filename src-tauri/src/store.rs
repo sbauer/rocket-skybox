@@ -181,7 +181,8 @@ impl Store {
         if use_wal(&db)? != "wal" {
             return Err(Error::Unsupported);
         }
-        loop {
+        // Without this, reading would wait for another program that is saving.
+        while version(&db)? != migrations.len() {
             let upgrade = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another running copy of the app can have upgraded it by now.
             let version = version(&upgrade)?;
@@ -219,7 +220,7 @@ impl Store {
     /// Finds the recording with this identity. `kind` says what `value` is, so that
     /// different kinds can't be mixed up.
     pub fn find(&self, kind: &str, value: &str) -> Result<Option<Recording>, Error> {
-        Ok(find(&self.db(), kind, value)?)
+        Ok(find(&self.db(), kind, value, None)?)
     }
 
     /// Whether any recording has an identity of this kind, and none of the kind `without`.
@@ -235,43 +236,35 @@ impl Store {
         )?)
     }
 
-    /// Adds an identity to a recording, unless another one has it already, for example from
-    /// another running copy of the app. Returns the recording that has it now.
+    /// Finds the recording with this identity, a kind and a value. Without one, finds the
+    /// recording with the `other` identity, which then has both. One that already has an
+    /// identity of the first kind is not used, because that makes it another recording.
     pub fn link(
         &self,
-        Recording(id): Recording,
-        kind: &str,
-        value: &str,
-    ) -> Result<Recording, Error> {
-        self.write(|db| {
-            link(db, id, kind, value)?;
-            Ok(find(db, kind, value)?.unwrap_or(Recording(id)))
-        })
+        identity: (&str, &str),
+        other: (&str, &str),
+    ) -> Result<Option<Recording>, Error> {
+        self.write(|db| find_or_link(db, identity, Some(other)))
     }
 
-    /// Edits the recording with this identity, a kind and a value. Without one, edits the
-    /// recording with the `other` identity, which then has both. Without that one too, adds
-    /// a recording. Returns the new revision once the edit is saved. After an error,
-    /// nothing changed.
+    /// Edits the recording that `link` finds or, without one, adds it. Returns the new
+    /// revision once the edit is saved. After an error, nothing changed.
     pub fn edit(
         &self,
-        (kind, value): (&str, &str),
+        identity: (&str, &str),
         other: Option<(&str, &str)>,
         edit: Edit,
     ) -> Result<i64, Error> {
         self.write(|db| {
-            let mut found = find(db, kind, value)?;
-            if let (None, Some((kind, value))) = (found, other) {
-                found = find(db, kind, value)?;
-            }
-            let id = match found {
+            let id = match find_or_link(db, identity, other)? {
                 Some(Recording(id)) => id,
                 None => {
                     db.execute("INSERT INTO recordings DEFAULT VALUES", [])?;
-                    db.last_insert_rowid()
+                    let id = db.last_insert_rowid();
+                    add_identity(db, id, identity)?;
+                    id
                 }
             };
-            link(db, id, kind, value)?;
             apply(db, id, edit)
         })
     }
@@ -302,18 +295,41 @@ impl Store {
     }
 }
 
-fn find(db: &Connection, kind: &str, value: &str) -> rusqlite::Result<Option<Recording>> {
-    let find = "SELECT recording FROM identities WHERE kind = ?1 AND value = ?2";
-    let found = db.query_row(find, [kind, value], |row| row.get(0).map(Recording));
+/// Skips a recording that has an identity of the kind `without`.
+fn find(
+    db: &Connection,
+    kind: &str,
+    value: &str,
+    without: Option<&str>,
+) -> rusqlite::Result<Option<Recording>> {
+    let sql = "SELECT recording FROM identities AS known
+        WHERE kind = ?1 AND value = ?2 AND NOT EXISTS (
+            SELECT 1 FROM identities WHERE recording = known.recording AND kind = ?3
+        )";
+    let params = params![kind, value, without];
+    let found = db.query_row(sql, params, |row| row.get(0).map(Recording));
     found.optional()
 }
 
-fn link(db: &Connection, id: i64, kind: &str, value: &str) -> rusqlite::Result<()> {
-    db.execute(
-        "INSERT INTO identities (kind, value, recording) VALUES (?1, ?2, ?3)
-         ON CONFLICT (kind, value) DO NOTHING",
-        params![kind, value, id],
-    )?;
+fn find_or_link(
+    db: &Connection,
+    (kind, value): (&str, &str),
+    other: Option<(&str, &str)>,
+) -> rusqlite::Result<Option<Recording>> {
+    let found = find(db, kind, value, None)?;
+    let (None, Some((other_kind, other))) = (found, other) else {
+        return Ok(found);
+    };
+    let found = find(db, other_kind, other, Some(kind))?;
+    if let Some(Recording(id)) = found {
+        add_identity(db, id, (kind, value))?;
+    }
+    Ok(found)
+}
+
+fn add_identity(db: &Connection, id: i64, (kind, value): (&str, &str)) -> rusqlite::Result<()> {
+    let sql = "INSERT INTO identities (kind, value, recording) VALUES (?1, ?2, ?3)";
+    db.execute(sql, params![kind, value, id])?;
     Ok(())
 }
 
@@ -737,14 +753,27 @@ mod tests {
     fn identities_stay_with_their_recording() {
         let (folder, path) = start("store link");
         let store = Store::open(&path).unwrap();
-        edit(&store, "a", Edit::Note("a")).unwrap();
-        edit(&store, "b", Edit::Note("b")).unwrap();
-        let find = |value| store.find("test", value).unwrap().unwrap();
-        let (a, b) = (find("a"), find("b"));
-        assert_eq!(store.link(a, "test", "new").unwrap(), a);
-        assert_eq!(store.link(b, "test", "new").unwrap(), a);
-        assert_eq!(saved(&store, "new").note, "a");
-        assert_eq!(saved(&store, "b").note, "b");
+        for value in ["a", "b"] {
+            edit(&store, value, Edit::Note(value)).unwrap();
+        }
+        let find = |kind, value| store.find(kind, value).unwrap();
+        let (a, b) = (find("test", "a"), find("test", "b"));
+        assert_eq!(store.link(("id", "1"), ("test", "a")).unwrap(), a);
+        assert_eq!(find("id", "1"), a);
+        // Another running copy of the app has linked it by now.
+        assert_eq!(store.link(("id", "1"), ("test", "b")).unwrap(), a);
+        // It already has another ID.
+        assert_eq!(store.link(("id", "2"), ("test", "a")).unwrap(), None);
+        assert_eq!(find("id", "2"), None);
+        let new = Edit::Note("new");
+        assert_eq!(
+            store.edit(("id", "2"), Some(("test", "a")), new).unwrap(),
+            1
+        );
+        assert_ne!(find("id", "2"), a);
+        assert_eq!(find("test", "a"), a);
+        assert_eq!(find("test", "b"), b);
+        assert_eq!(saved(&store, "a").note, "a");
         drop(store);
         fs::remove_dir_all(folder).unwrap();
     }

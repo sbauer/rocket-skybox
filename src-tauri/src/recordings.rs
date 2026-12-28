@@ -41,8 +41,9 @@ pub struct Listed {
 #[derive(Debug)]
 struct ListedFile {
     path: PathBuf,
-    /// Missing if the file changed while it was listed.
     stamp: Option<Stamp>,
+    /// Whether the file surely didn't change while it was listed.
+    unchanged: bool,
     /// Kept, so that later edits reach the same recording even if the file is gone.
     fingerprint: OnceLock<String>,
 }
@@ -65,26 +66,56 @@ struct Version {
     changed: SystemTime,
 }
 
+/// The time of a change can be this much too early: Linux takes it from a clock that only
+/// moves every few milliseconds.
+const CLOCK_STEP: Duration = Duration::from_millis(20);
+
+/// What was known before `rocket` started.
+pub struct Before {
+    time: SystemTime,
+    stamps: HashMap<PathBuf, Stamp>,
+}
+
+impl Before {
+    /// Takes the files in the list before.
+    pub fn new<'a>(listed: impl Iterator<Item = &'a Listed>) -> Self {
+        let files = listed.filter_map(|listed| listed.file.as_ref());
+        let stamps = files.filter_map(|file| Some((file.path.clone(), file.stamp.clone()?)));
+        Self {
+            stamps: stamps.collect(),
+            time: SystemTime::now() - CLOCK_STEP,
+        }
+    }
+
+    /// Whether the file surely has this stamp since then. The clock of a network drive can
+    /// be ahead, and then the time is not enough. So the next list also compares the stamps.
+    fn had(&self, path: &Path, stamp: &Stamp) -> bool {
+        stamp.is_before(self.time) || self.stamps.get(path) == Some(stamp)
+    }
+}
+
 impl Listed {
-    /// `modified` is the time in `rocket`'s list, and `started` is when it started. Returns
-    /// nothing if there is no safe way to recognize the recording.
+    /// `modified` is the time in `rocket`'s list. Returns nothing if there is no safe way to recognize the recording.
     pub fn new(
         id: Option<&str>,
         path: &str,
         modified: Option<&str>,
-        started: SystemTime,
+        before: &Before,
     ) -> Option<Self> {
         let id = id.filter(|id| usable(id)).map(Into::into);
         // `rocket` writes this character for what is not Unicode in a path.
         let file = (!path.contains(char::REPLACEMENT_CHARACTER)).then(|| {
-            let stamp = Stamp::new(path.as_ref()).ok().flatten();
+            let path = PathBuf::from(path);
+            let stamp = Stamp::new(&path).ok().flatten();
+            // `rocket`'s time has only whole seconds, so it can't be enough.
+            let unchanged = stamp.as_ref().is_some_and(|stamp| {
+                before.had(&path, stamp)
+                    && modified.and_then(seconds) == whole_seconds(stamp.file.modified)
+            });
             ListedFile {
-                path: path.into(),
-                // `rocket`'s time has only whole seconds, so it can't be enough.
-                stamp: stamp.filter(|stamp| {
-                    stamp.is_before(started)
-                        && modified.and_then(seconds) == whole_seconds(stamp.file.modified)
-                }),
+                path,
+                stamp,
+                unchanged,
                 fingerprint: OnceLock::new(),
             }
         });
@@ -264,7 +295,8 @@ impl ListedFile {
         if let Some(known) = self.fingerprint.get() {
             return Ok(known);
         }
-        let expected = self.stamp.as_ref().ok_or(Error::Changed)?;
+        let expected = self.stamp.as_ref().filter(|_| self.unchanged);
+        let expected = expected.ok_or(Error::Changed)?;
         let same = |same: bool| if same { Ok(()) } else { Err(Error::Changed) };
         let path = || Stamp::new(&self.path).map_err(Error::File);
         same(path()?.as_ref() == Some(expected))?;
@@ -284,6 +316,8 @@ pub enum Error {
     /// The key is not from a list since the app started.
     Unknown,
     Changed,
+    /// The database was open, and is gone.
+    Missing,
     File(io::Error),
     Store(store::Error),
     Failed(String),
@@ -298,6 +332,7 @@ impl fmt::Display for Error {
                 f,
                 "The file of this replay changed after it was listed. Refresh the list"
             ),
+            Self::Missing => write!(f, "The database for stars and notes is missing"),
             Self::File(error) => write!(f, "The file of this replay can't be read: {error}"),
             Self::Store(error) => error.fmt(f),
             Self::Failed(message) => f.write_str(message),
@@ -335,19 +370,25 @@ pub struct Database(Mutex<Option<Arc<Store>>>);
 
 impl Database {
     fn open(&self, path: &Path) -> Result<Arc<Store>, Error> {
-        let mut store = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(store) = &*store {
-            return Ok(store.clone());
-        }
-        Ok(store.insert(Arc::new(Store::open(path)?)).clone())
+        self.get(path, true)?.ok_or(Error::Missing)
     }
 
     /// Returns nothing if nobody has edited anything yet. Doesn't create the database.
     fn open_existing(&self, path: &Path) -> Result<Option<Arc<Store>>, Error> {
+        self.get(path, false)
+    }
+
+    fn get(&self, path: &Path, create: bool) -> Result<Option<Arc<Store>>, Error> {
+        let mut store = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         // Any other problem is an error of opening it, not a missing database.
-        match fs::symlink_metadata(path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            _ => self.open(path).map(Some),
+        let missing =
+            fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        match &*store {
+            // It was moved or deleted, so this is not an empty database.
+            Some(_) if missing => Err(Error::Missing),
+            Some(store) => Ok(Some(store.clone())),
+            None if missing && !create => Ok(None),
+            None => Ok(Some(store.insert(Arc::new(Store::open(path)?)).clone())),
         }
     }
 }
@@ -397,7 +438,8 @@ fn edits(library: &Library, database: &Database, path: &Path) -> Result<Edits, E
             return Err(Error::Outdated);
         }
         let Some(store) = &store else { break };
-        // The next copy of this recording may still have its file.
+        // The next copy of this recording may still have its file. If one can't be checked,
+        // it is not known if something was saved, whatever the others say.
         if matches!(edits.get(&key), Some(Found::Saved(_))) {
             continue;
         }
@@ -431,8 +473,8 @@ fn find(store: &Store, replay: &Listed) -> Result<Option<Recording>, Error> {
         return Ok(None);
     };
     let found = store.find(FINGERPRINT, fingerprint)?;
-    if let (Some(found), Some(id)) = (found, &replay.id) {
-        return Ok(Some(store.link(found, REPLAY_ID, id)?));
+    if let (Some(_), Some(id)) = (found, &replay.id) {
+        return Ok(store.link((REPLAY_ID, id), (FINGERPRINT, fingerprint))?);
     }
     Ok(found)
 }
@@ -452,8 +494,7 @@ fn known_fingerprint<'a>(store: &Store, replay: &'a Listed) -> Result<Option<&'a
 
 /// Saves an edit of the recording with this key, and returns its new revision.
 ///
-/// The replay can be from any list since the app started, also if there is a newer one
-/// now. The first edit adds the recording.
+/// The replay can also be from one of the lists before the current one. The first edit adds the recording.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "issue #37 lets the window edit")
@@ -465,27 +506,52 @@ pub fn edit(
     key: &str,
     edit: Edit,
 ) -> Result<i64, Error> {
-    let replay = library.recording(key).ok_or(Error::Unknown)?;
-    // Before the database is opened, because that creates it.
-    let fingerprint = match (&replay.id, &replay.file) {
-        (None, Some(file)) => Some(file.fingerprint()?),
-        _ => None,
-    };
-    let store = database.open(path)?;
+    let copies = library.copies(key);
+    let replay = copies.first().ok_or(Error::Unknown)?;
     let Some(id) = &replay.id else {
-        let fingerprint = fingerprint.ok_or(Error::Unknown)?;
+        let file = replay.file.as_ref().ok_or(Error::Unknown)?;
+        // Before the database is opened, because that creates it.
+        let fingerprint = file.fingerprint()?;
+        let store = database.open(path)?;
         return Ok(store.edit((FINGERPRINT, fingerprint), None, edit)?);
     };
+    let store = database.open(path)?;
     let mut other = None;
     if store.find(REPLAY_ID, id)?.is_none() {
-        other = match known_fingerprint(&store, &replay) {
-            Ok(known) => known.map(|known| (FINGERPRINT, known)),
-            // The ID is enough, and nothing can be found without the file.
-            Err(Error::File(error)) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
+        other = saved_fingerprint(&store, &copies)?.map(|known| (FINGERPRINT, known));
     }
     Ok(store.edit((REPLAY_ID, id), other, edit)?)
+}
+
+/// Finds the fingerprint of one of these copies in the database. If there is none, but not
+/// all could be checked, that is an error: a new recording would hide what was saved.
+fn saved_fingerprint<'a>(
+    store: &Store,
+    copies: &'a [Arc<Listed>],
+) -> Result<Option<&'a str>, Error> {
+    let mut failed = Vec::new();
+    for copy in copies {
+        match known_fingerprint(store, copy) {
+            Ok(Some(known)) if store.find(FINGERPRINT, known)?.is_some() => {
+                return Ok(Some(known));
+            }
+            Ok(_) => {}
+            Err(error) => failed.push((copy, error)),
+        }
+    }
+    // The file can be gone now, but was checked when it was in an earlier list.
+    let checked = |copy: &Listed| {
+        copies.iter().filter_map(|it| it.file.as_ref()).any(|it| {
+            it.fingerprint.get().is_some()
+                && copy.file.as_ref().is_some_and(|file| {
+                    file.unchanged && file.path == it.path && file.stamp == it.stamp
+                })
+        })
+    };
+    match failed.into_iter().find(|(copy, _)| !checked(copy)) {
+        Some((_, error)) => Err(error),
+        None => Ok(None),
+    }
 }
 
 #[cfg(test)]
@@ -563,6 +629,8 @@ mod tests {
             &self,
             rocket: impl FnOnce(&[&OsStr]) -> Result<Vec<u8>, rocket::Error>,
         ) -> HashMap<String, Option<String>> {
+            // The files were written just now.
+            std::thread::sleep(2 * CLOCK_STEP);
             let settings = self.folder.join("settings.json");
             let list = self.library.list(&settings, rocket).unwrap();
             let list = serde_json::to_value(list).unwrap();
@@ -822,6 +890,105 @@ mod tests {
         test.end();
     }
 
+    #[test]
+    fn all_copies_are_checked_before_a_recording_is_added() {
+        for other in ["gone", "different", "changed"] {
+            let test = Test::new("recordings copies");
+            test.write("a.replay", "A1:a");
+            let list = String::from_utf8(test.rocket()).unwrap();
+            let list = list.replace("\"A1\"", "null").into_bytes();
+            let key = test.list_with(|_| Ok(list))["a.replay"].clone().unwrap();
+            test.edit(&key, Edit::Note("mine")).unwrap();
+
+            let same = if other == "different" { "A1:b" } else { "A1:a" };
+            test.write("b.replay", same);
+            let keys = test.list();
+            assert_eq!(keys["a.replay"], keys["b.replay"]);
+            match other {
+                "gone" => fs::remove_file(test.replays.join("b.replay")).unwrap(),
+                "changed" => test.write("b.replay", "A1:changed"),
+                _ => {}
+            }
+            let key = keys["a.replay"].as_ref().unwrap();
+            assert_eq!(test.edit(key, Edit::Favorite(true)).unwrap(), 2, "{other}");
+            assert_eq!(test.count(), 1);
+            assert_eq!(test.notes()[0], ("a.replay".into(), "mine".into()));
+            test.end();
+        }
+    }
+
+    #[test]
+    fn an_edit_waits_if_a_copy_can_not_be_checked() {
+        let test = Test::new("recordings unchecked");
+        test.write("a.replay", "A1:a");
+        let list = String::from_utf8(test.rocket()).unwrap();
+        let list = list.replace("\"A1\"", "null").into_bytes();
+        let key = test.list_with(|_| Ok(list))["a.replay"].clone().unwrap();
+        test.edit(&key, Edit::Note("mine")).unwrap();
+        let key = test.list()["a.replay"].clone().unwrap();
+        let away = test.folder.join("away");
+        fs::rename(test.replays.join("a.replay"), &away).unwrap();
+        assert!(test.edit(&key, Edit::Favorite(true)).is_err());
+        assert_eq!(test.count(), 1);
+        fs::rename(&away, test.replays.join("a.replay")).unwrap();
+        let key = test.list()["a.replay"].clone().unwrap();
+        assert_eq!(test.edit(&key, Edit::Favorite(true)).unwrap(), 2);
+        test.end();
+    }
+
+    #[test]
+    fn files_from_a_clock_that_is_ahead_need_a_second_list() {
+        let test = Test::new("recordings clock");
+        test.write("a.replay", "one");
+        let later = SystemTime::now() + Duration::from_secs(3600);
+        let file = File::options()
+            .write(true)
+            .open(test.replays.join("a.replay"));
+        file.unwrap().set_modified(later).unwrap();
+        let key = test.list()["a.replay"].clone().unwrap();
+        let error = test.edit(&key, Edit::Note("mine")).unwrap_err();
+        assert!(matches!(error, Error::Changed), "{error}");
+        test.note("a.replay", "mine");
+        assert_eq!(test.notes(), pairs(&[("a.replay", "mine")]));
+        test.end();
+    }
+
+    /// Windows doesn't let anyone move an open database.
+    #[cfg(unix)]
+    #[test]
+    fn missing_open_database_is_not_an_empty_one() {
+        let test = Test::new("recordings missing");
+        test.write("a.replay", "A1:a");
+        test.note("a.replay", "mine");
+        let key = test.list()["a.replay"].clone().unwrap();
+        let (data, away) = (test.path.parent().unwrap(), test.folder.join("away"));
+        fs::rename(data, &away).unwrap();
+        assert!(matches!(test.edits(), Err(Error::Missing)));
+        let error = test.edit(&key, Edit::Note("lost")).unwrap_err();
+        assert!(matches!(error, Error::Missing), "{error}");
+        assert!(!data.exists());
+        fs::rename(&away, data).unwrap();
+        assert_eq!(test.notes(), pairs(&[("a.replay", "mine")]));
+        test.note("a.replay", "again");
+        assert_eq!(test.notes(), pairs(&[("a.replay", "again")]));
+        test.end();
+    }
+
+    #[test]
+    fn edits_from_much_older_lists_are_refused() {
+        let test = Test::new("recordings old lists");
+        test.write("a.replay", "one");
+        let key = test.list()["a.replay"].clone().unwrap();
+        for _ in 0..4 {
+            test.list();
+        }
+        test.edit(&key, Edit::Note("late")).unwrap();
+        test.list();
+        let error = test.edit(&key, Edit::Note("too late")).unwrap_err();
+        assert!(matches!(error, Error::Unknown), "{error}");
+        test.end();
+    }
+
     #[cfg(unix)]
     #[test]
     fn links_to_another_file_are_noticed() {
@@ -880,8 +1047,8 @@ mod tests {
 
     #[test]
     fn only_safe_identities_are_used() {
-        let now = SystemTime::now();
-        let new = |id, path| Listed::new(id, path, None, now);
+        let before = Before::new([].iter());
+        let new = |id, path| Listed::new(id, path, None, &before);
         assert!(new(None, "/gone/\u{FFFD}.replay").is_none());
         assert!(new(Some("0000-0000"), "/gone/\u{FFFD}.replay").is_none());
         let listed = new(Some("A1"), "/gone/\u{FFFD}.replay").unwrap();
@@ -936,6 +1103,11 @@ mod tests {
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         assert_eq!(test.list().len(), 1);
         assert_eq!(test.edits().unwrap().len(), 1);
+        // Also right after the app has started.
+        let start = std::time::Instant::now();
+        let edits = edits(&test.library, &Database::default(), &test.path);
+        assert_eq!(edits.unwrap().len(), 1);
+        assert!(start.elapsed() < Duration::from_secs(1));
         drop(other);
         test.end();
     }

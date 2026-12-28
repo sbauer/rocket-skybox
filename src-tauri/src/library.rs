@@ -2,7 +2,7 @@
 //! `src/library.ts` documents the commands and their results for the window.
 
 use std::{
-    collections::HashMap,
+    collections::VecDeque,
     ffi::OsStr,
     fs::{self, File},
     io::{self, Write},
@@ -16,12 +16,18 @@ use serde::{Deserialize, Serialize};
 use tauri::{Manager, Runtime, WebviewWindow, async_runtime::spawn_blocking};
 use tauri_plugin_dialog::DialogExt;
 
-use crate::{recordings, replay, rocket, sha256};
+use crate::{
+    recordings::{self, Before},
+    replay, rocket, sha256,
+};
 
 /// The version of `rocket`'s list that `Replays` describes.
 const SCHEMA_VERSION: u64 = 1;
 
 type Recordings = Vec<(String, Arc<recordings::Listed>)>;
+
+/// How many lists an edit can be late.
+const KEPT_LISTS: usize = 5;
 
 /// What the app knows about the library while it runs.
 #[derive(Default)]
@@ -33,11 +39,9 @@ struct Listed {
     paths: Vec<String>,
     /// The number of the current list, as counted by `started`.
     current: u64,
-    /// The recordings in the current list, with their keys.
-    recordings: Recordings,
-    /// By key, all since the app started: an edit can still be on its way when a newer
-    /// list arrives.
-    seen: HashMap<String, Arc<recordings::Listed>>,
+    /// The recordings in the last lists, with their keys. The first is the current list. The
+    /// others are for edits that are still on their way when a newer list arrives.
+    recordings: VecDeque<Recordings>,
     /// How many lists were started. Only the last one may become the current list, so
     /// that a slow list of the folder before can't replace the one of a new folder.
     started: u64,
@@ -156,14 +160,14 @@ struct RawPlayer {
 
 impl Replays {
     /// Gives each replay the key of its recording, and returns what is behind the keys.
-    fn recognize(&mut self, secret: &[u8; 32], number: u64, started: SystemTime) -> Recordings {
+    fn recognize(&mut self, secret: &[u8; 32], number: u64, before: &Before) -> Recordings {
         let mut recordings = Vec::new();
         for replay in &mut self.replays {
             if matches!(replay.status, Status::Unreadable) {
                 continue;
             }
             let (id, modified) = (replay.replay_id.as_deref(), replay.modified.as_deref());
-            if let Some(listed) = recordings::Listed::new(id, &replay.path, modified, started) {
+            if let Some(listed) = recordings::Listed::new(id, &replay.path, modified, before) {
                 let parts = listed.parts(number);
                 let parts: Vec<_> = parts.iter().map(Vec::as_slice).collect();
                 let key = opaque_key("r:", secret, &parts);
@@ -557,10 +561,12 @@ impl Library {
         rocket: impl FnOnce(&[&OsStr]) -> Result<Vec<u8>, rocket::Error>,
     ) -> Result<Replays, ListError> {
         // Before the settings are read, so that the last list has the last folder.
-        let number = {
+        let (number, before) = {
             let mut listed = self.listed();
             listed.started += 1;
-            listed.started
+            let current = listed.recordings.front().into_iter().flatten();
+            let before = Before::new(current.map(|(_, recording)| &**recording));
+            (listed.started, before)
         };
         // Nothing is locked now. `rocket` can hang, for example on a network drive, and
         // the list of another folder must not wait for it.
@@ -571,11 +577,10 @@ impl Library {
             if let Some(folder) = &folder {
                 args.extend([OsStr::new("--dir"), folder.as_os_str()]);
             }
-            let started = SystemTime::now();
             let bytes = rocket(&args)?;
             let secret = load_or_create_secret(settings, self);
             let mut replays = parse(&bytes, &secret)?;
-            let recordings = replays.recognize(&secret, number, started);
+            let recordings = replays.recognize(&secret, number, &before);
             Ok((replays, recordings))
         });
         let mut listed = self.listed();
@@ -588,21 +593,20 @@ impl Library {
         listed.current = number;
         // Without a list, there is nothing to open.
         listed.paths.clear();
-        listed.recordings.clear();
+        listed.recordings.push_front(Vec::new());
+        listed.recordings.truncate(KEPT_LISTS);
         let (replays, recordings) = result?;
         let paths = replays.replays.iter().map(|replay| replay.path.clone());
         listed.paths = paths.collect();
-        for (key, recording) in recordings {
-            listed.seen.insert(key.clone(), recording.clone());
-            listed.recordings.push((key, recording));
-        }
+        listed.recordings[0] = recordings;
         Ok(replays)
     }
 
     /// The recordings in the current list, copies included, and the number of that list.
     pub fn recordings(&self) -> (u64, Recordings) {
         let listed = self.listed();
-        (listed.current, listed.recordings.clone())
+        let current = listed.recordings.front().cloned();
+        (listed.current, current.unwrap_or_default())
     }
 
     /// Whether no newer list was started.
@@ -610,9 +614,13 @@ impl Library {
         self.listed().started == number
     }
 
-    /// A recording that was in any list since the app started.
-    pub fn recording(&self, key: &str) -> Option<Arc<recordings::Listed>> {
-        self.listed().seen.get(key).cloned()
+    /// All files that had this key in the last lists, the current one first.
+    pub fn copies(&self, key: &str) -> Vec<Arc<recordings::Listed>> {
+        let listed = self.listed();
+        let all = listed.recordings.iter().flatten();
+        all.filter(|(other, _)| other == key)
+            .map(|(_, recording)| recording.clone())
+            .collect()
     }
 
     /// Returns the path from the current list that is the same as this one, if it
