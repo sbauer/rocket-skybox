@@ -131,7 +131,7 @@ li { position: relative; min-width: 0 }
 .hidden { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%) }
 .fields {
   display: grid;
-  grid-template-columns: 15% minmax(0, 1fr) 20% 13% 12% 10%;
+  grid-template-columns: 15% minmax(0, 1fr) 18% 13% 12% minmax(76px, 10%);
   align-items: center;
   gap: 0;
   width: 100%;
@@ -170,7 +170,7 @@ li { position: relative; min-width: 0 }
   min-height: 0;
   height: 100%;
   max-width: 100%;
-  padding: 0 7px 0 0;
+  padding: 0 2px 0 0;
   border: 0;
   border-radius: 4px;
   background: transparent;
@@ -185,7 +185,7 @@ li { position: relative; min-width: 0 }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.headings .sort-heading:hover,
+.headings .sort-heading:hover:not([aria-disabled="true"]),
 .headings .sort-heading:focus-visible {
   background: transparent;
   color: var(--ink);
@@ -199,7 +199,7 @@ li { position: relative; min-width: 0 }
   height: 12px;
   opacity: .45;
 }
-.headings .sort-heading:hover svg,
+.headings .sort-heading:hover:not([aria-disabled="true"]) svg,
 .headings .sort-heading:focus-visible svg,
 .headings [aria-sort="ascending"] svg,
 .headings [aria-sort="descending"] svg {
@@ -229,7 +229,7 @@ li { position: relative; min-width: 0 }
 .score small { display: inline-block; font-size: 10px; margin-right: 4px }
 .blue { color: var(--accent) }
 .orange { color: var(--orange) }
-.roster, .duration { font-size: 13px }
+.replay .roster, .replay .duration { font-size: 13px }
 .cards {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -273,7 +273,7 @@ li { position: relative; min-width: 0 }
 .cards .single .date { display: none }
 .cards .single .duration { text-align: left }
 @container (max-width: 768px) {
-  .table .fields { grid-template-columns: 19% minmax(0, 1fr) 18% 16% 12% }
+  .table .fields { grid-template-columns: 19% minmax(0, 1fr) 17% 16% minmax(76px, 13%) }
   .table .roster { display: none }
   .toolbar { padding-block: 12px }
   .toolbar h1 { font-size: 19px }

@@ -1326,15 +1326,22 @@ test("table column headings sort Played, Replay, Result and Length with aria-sor
   expect(headingsRow.attributes("aria-hidden")).toBeUndefined();
   expect(headingsRow.attributes("role")).toBe("row");
   const columnHeaders = headingsRow.findAll('[role="columnheader"]');
-  expect(columnHeaders.map((h) => h.text())).toEqual(["Played", "Replay", "Players", "Result", "Score", "Length"]);
+  expect(columnHeaders.map((h) => h.text())).toEqual([
+    "Played", "Replay", "Players", "Result", "Score", "Length", "Favorite",
+  ]);
+  // Every data row spans the 6 replay columns plus a dedicated Favorite cell.
+  const firstDataRow = wrapper.findAll('li[role="row"]')[1]!;
+  const cells = firstDataRow.findAll('[role="cell"]');
+  expect(cells).toHaveLength(2);
+  expect(cells[0]!.attributes("aria-colspan")).toBe("6");
   const sortHeaders = headingsRow.findAll('[role="columnheader"][aria-sort]');
   const sortButtons = headingsRow.findAll("button.sort-heading");
   expect(sortButtons.map((b) => b.text())).toEqual(["Played", "Replay", "Result", "Length"]);
   expect(sortButtons.every((b) => b.attributes("tabindex") === "0")).toBe(true);
   expect(sortButtons.every((b) => b.attributes("aria-sort") === undefined)).toBe(true);
-  // Players and Score remain non-sortable static headings.
+  // Players, Score and Favorite remain non-sortable static headings.
   expect(columnHeaders.filter((h) => h.attributes("aria-sort") === undefined).map((s) => s.text()))
-    .toEqual(["Players", "Score"]);
+    .toEqual(["Players", "Score", "Favorite"]);
 
   const files = () => wrapper.findAll(".replay").map((row) => row.attributes("title"));
   const menu = wrapper.get<HTMLSelectElement>('[aria-label="Sort by"]');
@@ -1404,6 +1411,19 @@ test("table column headings sort Played, Replay, Result and Length with aria-sor
   await menu.setValue("played:desc");
   expect(ariaSorts()).toEqual(["descending", "none", "none", "none"]);
   expect(listEl.scrollTop).toBe(0);
+
+  // Clearing viewer disables Result sorting and falls back to Newest if Result was active.
+  await sortButtons[2]!.trigger("click");
+  expect(menu.element.value).toBe("result:desc");
+  await wrapper.get('[aria-label="Viewing as"]').setValue("");
+  expect(menu.element.value).toBe("played:desc");
+  expect(sortButtons[2]!.attributes("aria-disabled")).toBe("true");
+  expect(sortButtons[2]!.attributes("title")).toContain("Viewing as");
+  expect(columnHeaders[3]!.attributes("aria-sort")).toBeUndefined();
+  expect(menu.get('option[value="result:desc"]').attributes("disabled")).toBeDefined();
+  expect(menu.get('option[value="result:asc"]').attributes("disabled")).toBeDefined();
+  await sortButtons[2]!.trigger("click");
+  expect(menu.element.value).toBe("played:desc");
 });
 
 test("sorting preserves filters, selection, keyboard navigation, playback order and session grouping", async () => {

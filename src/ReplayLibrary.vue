@@ -70,6 +70,11 @@ const teammateChip = useTemplateRef("teammateChip");
 const settingsButton = useTemplateRef("settingsButton");
 const input = useTemplateRef("input");
 const list = useTemplateRef("list");
+const librarySection = useTemplateRef("librarySection");
+const libraryWidth = ref(Infinity);
+const visibleColumns = computed(() =>
+  libraryWidth.value <= 615 ? 4 : libraryWidth.value <= 768 ? 5 : 6,
+);
 
 const rows = computed(() => toRows(library.value?.replays ?? []));
 const groups = computed(() => sessions(rows.value));
@@ -241,6 +246,7 @@ function sessionLabel(chronological: Row[]) {
 }
 
 function toggleSort(column: SortColumn) {
+  if (column === "result" && !viewer.value) return;
   if (sort.value.column === column) {
     sortKey.value = formatSortKey({
       column,
@@ -372,7 +378,7 @@ const tabStop = computed(() => {
 function groupState(group: { id: string; label: string; rows: Row[]; total: number; record: string }) {
   const currentKey = marked.value;
   const tabKey = tabStop.value;
-  return [group, sortKey.value, viewer.value, cards.value, playing, busy,
+  return [group, sortKey.value, visibleColumns.value, viewer.value, cards.value, playing, busy,
     group.rows.find((row) => row.key === currentKey), group.rows.find((row) => row.key === tabKey),
     ...group.rows.map((row) => edits.mark(row.recording))];
 }
@@ -445,14 +451,28 @@ function shortcut(event: KeyboardEvent) {
   event.preventDefault();
   input.value?.focus();
 }
-onMounted(() => addEventListener("keydown", shortcut));
-onUnmounted(() => removeEventListener("keydown", shortcut));
+let resizeObserver: ResizeObserver | undefined;
+onMounted(() => {
+  addEventListener("keydown", shortcut);
+  if (typeof ResizeObserver !== "undefined" && librarySection.value) {
+    resizeObserver = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width;
+      if (width && width > 0) libraryWidth.value = width;
+    });
+    resizeObserver.observe(librarySection.value);
+  }
+});
+onUnmounted(() => {
+  removeEventListener("keydown", shortcut);
+  resizeObserver?.disconnect();
+});
 
 watch([query, mode, size, result, teammate, favorites, tag, sortKey, layout], () => {
   if (list.value) list.value.scrollTop = 0;
 }, { flush: "post" });
 
 watch(viewer, () => {
+  if (!viewer.value && sort.value.column === "result") sortKey.value = "played:desc";
   if ((result.value || sort.value.column === "result") && list.value) list.value.scrollTop = 0;
 }, { flush: "post" });
 
@@ -575,7 +595,7 @@ function followClick(event: MouseEvent) {
     </button>
   </header>
   <div class="workspace" :class="{ playing }" @click.capture="followClick">
-    <section v-show="!hidden" class="library" aria-label="Replay library">
+    <section v-show="!hidden" ref="librarySection" class="library" aria-label="Replay library">
       <div class="toolbar">
         <h1>Library <small v-if="library">{{ found.length }}</small></h1>
         <template v-if="rows.length && !playing">
@@ -595,8 +615,8 @@ function followClick(event: MouseEvent) {
             <option value="played:asc">Oldest</option>
             <option value="replay:asc">Replay A–Z</option>
             <option value="replay:desc">Replay Z–A</option>
-            <option value="result:desc">Wins first</option>
-            <option value="result:asc">Losses first</option>
+            <option value="result:desc" :disabled="!viewer">Wins first</option>
+            <option value="result:asc" :disabled="!viewer">Losses first</option>
             <option value="length:desc">Longest</option>
             <option value="length:asc">Shortest</option>
           </select>
@@ -670,8 +690,11 @@ function followClick(event: MouseEvent) {
             </button>
           </span>
           <span class="roster" role="columnheader">Players</span>
-          <span role="columnheader" :aria-sort="ariaSort('result')">
-            <button type="button" class="sort-heading" tabindex="0" @click="toggleSort('result')">
+          <span role="columnheader" :aria-sort="viewer ? ariaSort('result') : undefined">
+            <button type="button" class="sort-heading" tabindex="0"
+              :aria-disabled="!viewer"
+              :title="!viewer ? 'Choose a player under Viewing as to sort by result' : undefined"
+              @click="toggleSort('result')">
               <span>Result</span><Icon :name="sortIcon('result')" />
             </button>
           </span>
@@ -681,6 +704,7 @@ function followClick(event: MouseEvent) {
               <span>Length</span><Icon :name="sortIcon('length')" />
             </button>
           </span>
+          <span class="hidden" role="columnheader">Favorite</span>
         </li>
         <template v-for="group in visible" :key="group.id" v-memo="groupState(group)">
           <li v-if="cards" class="session" role="presentation">
@@ -698,7 +722,8 @@ function followClick(event: MouseEvent) {
           </li>
           <li v-for="row in group.rows" :key="row.key" :class="{ single: group.rows.length === 1 }"
             :role="tableMode ? 'row' : undefined">
-            <div class="row-cell" :role="tableMode ? 'cell' : undefined">
+            <div class="row-cell" :role="tableMode ? 'cell' : undefined"
+              :aria-colspan="tableMode ? visibleColumns : undefined">
               <button class="fields replay" :tabindex="row.key === tabStop ? 0 : -1"
                 :class="{ unreadable: !row.readable }"
                 :aria-current="row.key === marked" :aria-disabled="busy || (playing && !row.readable)"
@@ -739,8 +764,8 @@ function followClick(event: MouseEvent) {
                 <span class="duration">{{ row.duration ? `~${row.duration}` : "—" }}</span>
               </button>
             </div>
-            <div v-if="row.recording && !playing" class="star-cell" :role="tableMode ? 'cell' : undefined">
-              <button class="star" :tabindex="row.key === tabStop ? 0 : -1"
+            <div v-if="tableMode || (row.recording && !playing)" class="star-cell" :role="tableMode ? 'cell' : undefined">
+              <button v-if="row.recording && !playing" class="star" :tabindex="row.key === tabStop ? 0 : -1"
                 :class="{ failed: edits.mark(row.recording).error }" :title="starLabel(row)"
                 :aria-label="`${starLabel(row)}: ${titleOf(row)}`"
                 :aria-pressed="edits.mark(row.recording).favorite" :aria-busy="edits.mark(row.recording).saving"
