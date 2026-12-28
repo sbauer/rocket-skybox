@@ -60,9 +60,6 @@ pub async fn move_replay<R: Runtime>(
             return Ok(None);
         }
         library.relocate(generation, &path, &destination)?;
-        // Renaming changes ctime. Allow the next scan to recognize an ID-less file
-        // even when it starts immediately after this command returns.
-        std::thread::sleep(recordings::CLOCK_STEP);
         Ok(Some(destination))
     })
     .await
@@ -112,7 +109,9 @@ impl Listed {
             return Err(STALE.into());
         }
         let file = self.files.get(path).ok_or(STALE)?;
-        file.clone()
+        file.as_ref()
+            .filter(|_| !path.contains(char::REPLACEMENT_CHARACTER))
+            .cloned()
             .ok_or_else(|| "This path has unreadable characters".into())
     }
 }
@@ -130,6 +129,11 @@ impl Library {
             _ => format!("Couldn't move the replay: {error}"),
         })?;
         list.files.remove(path);
+        // Rename changes ctime, and even mtime can be ahead of the local clock.
+        // A failed metadata read must not turn a completed move into a reported failure.
+        if let Ok(Some(stamp)) = recordings::Stamp::new(to) {
+            list.moved.insert(to.to_path_buf(), stamp);
+        }
         Ok(())
     }
 }

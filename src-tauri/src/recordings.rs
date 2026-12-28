@@ -52,7 +52,7 @@ struct ListedFile {
 /// to recognize a recording: some drives don't keep `changed`, and then a different file
 /// can have the same stamp.
 #[derive(Clone, Debug, PartialEq)]
-struct Stamp {
+pub(crate) struct Stamp {
     file: Version,
     /// If the path is a link, it can lead to another file without a change to any file.
     link: Version,
@@ -70,7 +70,7 @@ struct Version {
 
 /// The time of a change can be this much too early: Linux takes it from a clock that only
 /// moves every few milliseconds.
-pub(crate) const CLOCK_STEP: Duration = Duration::from_millis(20);
+const CLOCK_STEP: Duration = Duration::from_millis(20);
 
 /// What was known before `rocket` started.
 pub struct Before {
@@ -80,11 +80,17 @@ pub struct Before {
 
 impl Before {
     /// Takes the files in the list before.
-    pub fn new<'a>(listed: impl Iterator<Item = &'a Listed>) -> Self {
+    pub fn new<'a>(
+        listed: impl Iterator<Item = &'a Listed>,
+        moved: &HashMap<PathBuf, Stamp>,
+    ) -> Self {
         let files = listed.filter_map(|listed| listed.file.as_ref());
-        let stamps = files.filter_map(|file| Some((file.path.clone(), file.stamp.clone()?)));
+        let mut stamps: HashMap<_, _> = files
+            .filter_map(|file| Some((file.path.clone(), file.stamp.clone()?)))
+            .collect();
+        stamps.extend(moved.clone());
         Self {
-            stamps: stamps.collect(),
+            stamps,
             time: SystemTime::now() - CLOCK_STEP,
         }
     }
@@ -132,7 +138,16 @@ impl Listed {
             .filter(|file| file.unchanged)
             .ok_or(Error::Changed)?;
         let metadata = fs::symlink_metadata(&file.path).map_err(Error::File)?;
-        if !metadata.is_file() || Stamp::new(&file.path).map_err(Error::File)? != file.stamp {
+        if Stamp::new(&file.path).map_err(Error::File)? != file.stamp {
+            return Err(Error::Changed);
+        }
+        if metadata.is_symlink() {
+            return Err(Error::Failed(
+                "This is a symbolic link. Select the original replay file to rename or move it"
+                    .into(),
+            ));
+        }
+        if !metadata.is_file() {
             return Err(Error::Changed);
         }
         Ok(&file.path)
@@ -162,7 +177,7 @@ fn usable(id: &str) -> bool {
 
 impl Stamp {
     /// Returns nothing for what is not a file.
-    fn new(path: &Path) -> io::Result<Option<Self>> {
+    pub(crate) fn new(path: &Path) -> io::Result<Option<Self>> {
         // Before opening it, because opening a pipe could wait forever.
         if !fs::metadata(path)?.is_file() {
             return Ok(None);
@@ -1224,6 +1239,18 @@ mod tests {
         assert!(matches!(error, Error::Changed), "{error}");
         test.note("a.replay", "mine");
         assert_eq!(test.notes(), pairs(&[("a.replay", "mine")]));
+        let from = test.replays.join("a.replay");
+        let to = test.replays.join("b.replay");
+        let generation = test.library.recordings().0;
+        test.library
+            .relocate(generation, from.to_str().unwrap(), &to)
+            .unwrap();
+        assert!(
+            test.library
+                .relocate(generation, to.to_str().unwrap(), &from)
+                .is_err()
+        );
+        assert_eq!(test.notes(), pairs(&[("b.replay", "mine")]));
         test.end();
     }
 
@@ -1300,6 +1327,9 @@ mod tests {
         symlink(&first, &link).unwrap();
         test.note("a.replay", "mine");
         assert_eq!(test.notes(), pairs(&[("a.replay", "mine")]));
+        let listed = test.library.recordings().1[0].1.clone();
+        let error = listed.checked_path().unwrap_err().to_string();
+        assert!(error.contains("symbolic link"), "{error}");
 
         let key = test.list_with(|_| {
             let list = test.rocket();
@@ -1309,6 +1339,7 @@ mod tests {
         })["a.replay"]
             .clone()
             .unwrap();
+        assert!(matches!(listed.checked_path(), Err(Error::Changed)));
         let error = test.edit(&key, Edit::Note("wrong")).unwrap_err();
         assert!(matches!(error, Error::Changed), "{error}");
         assert!(test.notes().is_empty());
@@ -1375,7 +1406,7 @@ mod tests {
 
     #[test]
     fn only_safe_identities_are_used() {
-        let before = Before::new([].iter());
+        let before = Before::new([].iter(), &HashMap::new());
         let new = |id, path| Listed::new(id, path, None, &before);
         assert!(new(None, "/gone/\u{FFFD}.replay").is_none());
         assert!(new(Some("0000-0000"), "/gone/\u{FFFD}.replay").is_none());

@@ -40,6 +40,8 @@ pub struct Library(Mutex<Listed>);
 struct Listed {
     /// The paths in the current list. Only these can be opened without the file dialog.
     files: Files,
+    /// Evidence for the next scan only. These paths aren't authorized by the current list.
+    moved: HashMap<PathBuf, recordings::Stamp>,
     /// The number of the current list, as counted by `started`.
     current: u64,
     /// The recordings in the last lists, with their keys. The first is the current list. The
@@ -604,6 +606,7 @@ impl Library {
         let mut listed = self.listed();
         listed.started += 1;
         listed.files.clear();
+        listed.moved.clear();
         Ok(())
     }
 
@@ -616,7 +619,10 @@ impl Library {
         let (number, before) = {
             let mut listed = self.listed();
             listed.started += 1;
-            let before = Before::new(listed.files.values().filter_map(Option::as_deref));
+            let before = Before::new(
+                listed.files.values().filter_map(Option::as_deref),
+                &listed.moved,
+            );
             (listed.started, before)
         };
         // Nothing is locked now. `rocket` can hang, for example on a network drive, and
@@ -644,6 +650,7 @@ impl Library {
         listed.current = number;
         // Without a list, there is nothing to open.
         listed.files.clear();
+        listed.moved.clear();
         listed.recordings.push_front(Vec::new());
         listed.recordings.truncate(KEPT_LISTS);
         let (replays, recordings, files) = result?;
@@ -1139,13 +1146,17 @@ mod tests {
     }
 
     #[test]
-    fn paths_with_replaced_characters_are_not_opened() {
+    fn paths_with_replaced_characters_are_not_opened_or_moved() {
         let library = Library::default();
         for path in ["/d/game\u{fffd}.replay", "/d\u{fffd}/a.replay"] {
             let replay = READABLE.replace("/d/a.replay", path);
             let list = || Ok(json(1, &replay));
-            library.list(Path::new("no-settings"), |_| list()).unwrap();
+            let scan = library.list(Path::new("no-settings"), |_| list()).unwrap();
             let error = library.find(path).unwrap_err();
+            assert!(error.contains("unreadable characters"), "{error}");
+            let error = library
+                .relocate(scan.generation, path, Path::new("new.replay"))
+                .unwrap_err();
             assert!(error.contains("unreadable characters"), "{error}");
         }
     }
