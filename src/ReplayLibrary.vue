@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, useTemplat
 import { sameTag, useEdits, type EditView } from "./edits";
 import Icon from "./Icon.vue";
 import ReplayEdits from "./ReplayEdits.vue";
-import { chooseReplayFolder, listReplays, replayFolder, resetReplayFolder, type Library } from "./library";
+import { chooseReplayFolder, listReplays, moveReplay, replayFolder, resetReplayFolder, type Library } from "./library";
 import {
   loadViewer,
   perspective,
@@ -53,6 +53,15 @@ const settings = useTemplateRef("settings");
 const filters = useTemplateRef("filters");
 const recordsDialog = useTemplateRef("recordsDialog");
 const unsaved = useTemplateRef("unsaved");
+const fileDialog = useTemplateRef("fileDialog");
+const nameInput = useTemplateRef("nameInput");
+const fileName = ref("");
+const renaming = ref(false);
+const waitingForSaves = ref(false);
+const moving = ref(false);
+const fileError = ref("");
+const movedTo = ref("");
+const resultName = computed(() => /\.replay$/i.test(fileName.value) ? fileName.value : `${fileName.value}.replay`);
 const recordsButton = useTemplateRef("recordsButton");
 const teammateChip = useTemplateRef("teammateChip");
 const settingsButton = useTemplateRef("settingsButton");
@@ -241,13 +250,16 @@ async function toggleStar(row: Row) {
 
 /** Saves a tag that is still in its input. */
 function leaveInput() {
-  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  const active = document.activeElement;
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) active.blur();
 }
 
 /** Saves the last changes. Returns false if the window has to stay open for them. */
 let closing = false;
 async function mayClose(): Promise<boolean> {
   leaveInput();
+  if (moving.value) return false;
+  if (waitingForSaves.value) fileDialog.value?.close();
   // The first attempt also waits for what is saved since then, and decides alone. Otherwise
   // one could close the window while the other one asks.
   if (closing) return false;
@@ -327,6 +339,7 @@ function restoreFocus() {
 }
 
 function closeDialogs() {
+  if (!moving.value) fileDialog.value?.close();
   settings.value?.close();
   filters.value?.close();
   recordsDialog.value?.close();
@@ -383,7 +396,7 @@ function moveFocus(event: KeyboardEvent) {
 
 function shortcut(event: KeyboardEvent) {
   if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || hidden ||
-      settings.value?.open || filters.value?.open || recordsDialog.value?.open || unsaved.value?.open ||
+      settings.value?.open || filters.value?.open || recordsDialog.value?.open || unsaved.value?.open || fileDialog.value?.open ||
       (event.target as HTMLElement).matches?.("input, textarea")) return;
   event.preventDefault();
   input.value?.focus();
@@ -402,7 +415,7 @@ watch(viewer, () => {
 let loads = 0;
 void load();
 
-async function load() {
+async function load(destination?: string) {
   // An older list can arrive even after a different folder has loaded.
   const number = ++loads;
   loading.value = true;
@@ -412,8 +425,15 @@ async function load() {
     const restore = list.value?.contains(document.activeElement);
     library.value = newLibrary;
     problem.value = null;
-    void edits.load();
-    if (!rows.value.some((row) => row.key === selected.value)) selected.value = null;
+    const annotations = edits.load();
+    if (destination) {
+      selected.value = rows.value.find((row) => row.path === destination)?.key ?? null;
+      focused.value = selected.value;
+      void annotations.then(async () => {
+        await nextTick();
+        if (number === loads && !playing && document.activeElement === document.body) restoreFocus();
+      });
+    } else if (!rows.value.some((row) => row.key === selected.value)) selected.value = null;
     if (restore) void nextTick(() => {
       if (document.activeElement === document.body) {
         list.value?.querySelector<HTMLButtonElement>('[tabindex="0"]')?.focus();
@@ -422,11 +442,67 @@ async function load() {
   } catch (error) {
     if (number !== loads) return;
     const newProblem = explain(error);
-    if (newProblem === null) return load();
+    if (newProblem === null) return load(destination);
     library.value = null;
     problem.value = newProblem;
   }
   loading.value = false;
+}
+
+let fileTrigger: HTMLButtonElement | null = null;
+function fileAction(event: MouseEvent, rename: boolean) {
+  if (!details.value || loading.value || waitingForSaves.value || moving.value || closing) return;
+  leaveInput();
+  fileTrigger = event.currentTarget instanceof HTMLButtonElement ? event.currentTarget : null;
+  renaming.value = rename;
+  fileName.value = details.value.file;
+  fileError.value = movedTo.value = "";
+  fileDialog.value?.showModal();
+  if (rename) void nextTick(() => nameInput.value?.select());
+  else void moveFile();
+}
+
+function restoreFileFocus() {
+  if (fileDialog.value?.open) return;
+  if (!playing) fileTrigger?.focus();
+  fileTrigger = null;
+}
+
+async function moveFile() {
+  const row = details.value;
+  const scan = library.value;
+  if (!row || !scan || moving.value || loading.value || waitingForSaves.value || closing) return;
+  const name = renaming.value ? resultName.value : null;
+  if (name === row.file) return;
+  waitingForSaves.value = true;
+  fileError.value = "";
+  try {
+    await edits.idle();
+    waitingForSaves.value = false;
+    if (!fileDialog.value?.open) return;
+    if (edits.problems.value.length || playing || row !== details.value || scan !== library.value) {
+      fileDialog.value?.close();
+      return;
+    }
+    moving.value = true;
+    const destination = await moveReplay(scan.generation, row.path, name);
+    if (destination === null && name !== null && !playing && row === details.value && scan === library.value) {
+      nameInput.value?.focus();
+      return;
+    }
+    fileDialog.value?.close();
+    if (destination !== null) {
+      movedTo.value = destination;
+      // Don't keep the modal open, or offer the old path, during a slow rescan.
+      library.value = null;
+      selected.value = focused.value = null;
+      void load(destination);
+    }
+  } catch (error) {
+    fileError.value = String(error);
+  } finally {
+    moving.value = false;
+  }
 }
 
 function refresh() {
@@ -455,6 +531,7 @@ async function changeFolder(change: () => Promise<boolean>) {
   chooseError.value = "";
   try {
     if (await change()) {
+      movedTo.value = "";
       library.value = null;
       problem.value = null;
       selected.value = focused.value = null;
@@ -575,6 +652,10 @@ function followClick(event: MouseEvent) {
         <button v-if="size" tabindex="0" @click="size = ''">{{ size }}<Icon name="close" /></button>
         <button v-if="result" tabindex="0" @click="result = ''">Result: {{ result }}<Icon name="close" /></button>
         <button tabindex="0" @click="clear">Clear all</button>
+      </div>
+      <div v-if="movedTo" class="notice moved" role="status">
+        <p>File moved to <bdi>{{ movedTo }}</bdi></p>
+        <button tabindex="0" @click="movedTo = ''">Dismiss</button>
       </div>
       <div v-if="edits.problems.value.length" class="notice" role="alert">
         <p>Changes to {{ edits.problems.value.length === 1 ? "1 replay" : `${edits.problems.value.length} replays` }}
@@ -727,6 +808,12 @@ function followClick(event: MouseEvent) {
       <section>
         <h3>File</h3>
         <p><bdi>{{ details.file }}</bdi></p>
+        <div class="file-actions">
+          <button tabindex="0" :disabled="busy || loading" :aria-disabled="busy || loading || waitingForSaves"
+            @click="fileAction($event, true)">Rename file...</button>
+          <button tabindex="0" :disabled="busy || loading" :aria-disabled="busy || loading || waitingForSaves"
+            @click="fileAction($event, false)">Move to folder...</button>
+        </div>
       </section>
     </aside>
     <slot />
@@ -753,6 +840,28 @@ function followClick(event: MouseEvent) {
       <button class="primary choose" tabindex="0" :aria-disabled="choosing"
         @click="changeFolder(chooseReplayFolder)">Choose folder...</button>
     </div>
+  </dialog>
+  <dialog ref="fileDialog" class="file-dialog" aria-labelledby="file-title"
+    @cancel="moving && $event.preventDefault()" @close="restoreFileFocus">
+    <h2 id="file-title">{{ renaming ? "Rename file" : "Move to folder" }}</h2>
+    <p><bdi>{{ details?.file }}</bdi></p>
+    <form @submit.prevent="moveFile">
+      <template v-if="renaming">
+        <label>New filename
+          <input ref="nameInput" v-model="fileName" autocomplete="off" dir="auto" :readonly="moving || waitingForSaves" />
+        </label>
+        <p>Save as <bdi>{{ resultName }}</bdi></p>
+      </template>
+      <p v-if="fileError" class="error" role="alert">{{ fileError }}</p>
+      <p v-if="waitingForSaves" role="status">Waiting for changes to save...</p>
+      <p v-else-if="moving" role="status">Waiting for confirmation...</p>
+      <div class="buttons">
+        <button type="button" tabindex="0" :disabled="moving" @click="fileDialog?.close()">Cancel</button>
+        <button class="primary" tabindex="0" :disabled="moving || waitingForSaves || (renaming && (!fileName.trim() || resultName === details?.file))">
+          {{ renaming ? "Review rename..." : "Choose folder..." }}
+        </button>
+      </div>
+    </form>
   </dialog>
   <dialog ref="recordsDialog" aria-labelledby="records-title" @close="recordsOpen = false">
     <button class="close" tabindex="0" aria-label="Close teammate records" @click="recordsDialog?.close()">

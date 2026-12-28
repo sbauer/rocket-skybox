@@ -30,7 +30,7 @@ const REPLAY_ID: &str = "replay-id";
 /// The SHA-256 of the whole file. Another way to make it needs another name.
 const FINGERPRINT: &str = "sha256-v1";
 
-/// A readable replay as it was when it was listed.
+/// A replay file as it was when it was listed.
 #[derive(Debug)]
 pub struct Listed {
     id: Option<String>,
@@ -52,7 +52,7 @@ struct ListedFile {
 /// to recognize a recording: some drives don't keep `changed`, and then a different file
 /// can have the same stamp.
 #[derive(Clone, Debug, PartialEq)]
-struct Stamp {
+pub(crate) struct Stamp {
     file: Version,
     /// If the path is a link, it can lead to another file without a change to any file.
     link: Version,
@@ -60,6 +60,8 @@ struct Stamp {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Version {
+    #[cfg(unix)]
+    identity: (u64, u64),
     size: u64,
     modified: SystemTime,
     /// When anything about the file changed. Unlike `modified`, programs can't set it.
@@ -78,11 +80,17 @@ pub struct Before {
 
 impl Before {
     /// Takes the files in the list before.
-    pub fn new<'a>(listed: impl Iterator<Item = &'a Listed>) -> Self {
+    pub fn new<'a>(
+        listed: impl Iterator<Item = &'a Listed>,
+        moved: &HashMap<PathBuf, Stamp>,
+    ) -> Self {
         let files = listed.filter_map(|listed| listed.file.as_ref());
-        let stamps = files.filter_map(|file| Some((file.path.clone(), file.stamp.clone()?)));
+        let mut stamps: HashMap<_, _> = files
+            .filter_map(|file| Some((file.path.clone(), file.stamp.clone()?)))
+            .collect();
+        stamps.extend(moved.clone());
         Self {
-            stamps: stamps.collect(),
+            stamps,
             time: SystemTime::now() - CLOCK_STEP,
         }
     }
@@ -122,6 +130,29 @@ impl Listed {
         (id.is_some() || file.is_some()).then_some(Self { id, file })
     }
 
+    /// Moving a file needs a fresh check even if its fingerprint is already cached.
+    pub fn checked_path(&self) -> Result<&Path, Error> {
+        let file = self
+            .file
+            .as_ref()
+            .filter(|file| file.unchanged)
+            .ok_or(Error::Changed)?;
+        let metadata = fs::symlink_metadata(&file.path).map_err(Error::File)?;
+        if Stamp::new(&file.path).map_err(Error::File)? != file.stamp {
+            return Err(Error::Changed);
+        }
+        if metadata.is_symlink() {
+            return Err(Error::Failed(
+                "This is a symbolic link. Select the original replay file to rename or move it"
+                    .into(),
+            ));
+        }
+        if !metadata.is_file() {
+            return Err(Error::Changed);
+        }
+        Ok(&file.path)
+    }
+
     /// What makes this recording different from others, for its key. `list` is the number of
     /// the list. Without an ID, it is not known if the file is still the same in the next
     /// list, so it gets another key there, and edits with this key can't reach that file.
@@ -146,7 +177,7 @@ fn usable(id: &str) -> bool {
 
 impl Stamp {
     /// Returns nothing for what is not a file.
-    fn new(path: &Path) -> io::Result<Option<Self>> {
+    pub(crate) fn new(path: &Path) -> io::Result<Option<Self>> {
         // Before opening it, because opening a pipe could wait forever.
         if !fs::metadata(path)?.is_file() {
             return Ok(None);
@@ -188,6 +219,7 @@ impl Version {
         let part = Duration::from_nanos(found.ctime_nsec().unsigned_abs());
         let changed = changed.and_then(|changed| changed.checked_add(part));
         Ok(Self {
+            identity: (found.dev(), found.ino()),
             size: found.len(),
             modified: found.modified()?,
             changed: changed.ok_or_else(|| io::Error::other("its time is not valid"))?,
@@ -940,6 +972,101 @@ mod tests {
     }
 
     #[test]
+    fn moving_one_copy_keeps_all_edits_after_restart() {
+        for content in ["A1:one", "one"] {
+            let mut test = Test::new("move replay");
+            test.write("a.replay", content);
+            test.write("copy.replay", content);
+            let key = test.list()["a.replay"].clone().unwrap();
+            for change in [
+                Edit::Favorite(true),
+                Edit::Name("Final"),
+                Edit::Note("Overtime"),
+                Edit::AddTag("League"),
+            ] {
+                test.edit(&key, change).unwrap();
+            }
+            let original = test.replays.join("a.replay");
+            let renamed = test.replays.join("new.replay");
+            let generation = test.library.recordings().0;
+            test.library
+                .relocate(generation, original.to_str().unwrap(), &renamed)
+                .unwrap();
+            assert!(!original.exists());
+            test.write("a.replay", "B2:other");
+            assert_eq!(
+                test.notes(),
+                pairs(&[("copy.replay", "Overtime"), ("new.replay", "Overtime")])
+            );
+
+            let archive = test.folder.join("archive");
+            fs::create_dir(&archive).unwrap();
+            let moved = archive.join("new.replay");
+            let generation = test.library.recordings().0;
+            test.library
+                .relocate(generation, renamed.to_str().unwrap(), &moved)
+                .unwrap();
+            assert!(!renamed.exists());
+            assert_eq!(fs::read_to_string(&moved).unwrap(), content);
+            assert_eq!(
+                fs::read_to_string(test.replays.join("copy.replay")).unwrap(),
+                content
+            );
+            test.replays = archive;
+            test.library = Library::default();
+            test.database = Database::default();
+            let key = test.list()["new.replay"].clone().unwrap();
+            let found = test.edits().unwrap();
+            let Found::Saved(saved) = &found[&key] else {
+                panic!("missing edits")
+            };
+            assert!(saved.favorite);
+            assert_eq!(saved.name, "Final");
+            assert_eq!(saved.note, "Overtime");
+            assert_eq!(saved.tags, ["League"]);
+            test.end();
+        }
+    }
+
+    #[test]
+    fn a_move_refuses_collisions_old_lists_and_replaced_files() {
+        let test = Test::new("refuse move");
+        test.write("a.replay", "one");
+        test.write("b.replay", "two");
+        test.list();
+        let old = test.library.recordings().0;
+        let a = test.replays.join("a.replay");
+        let b = test.replays.join("b.replay");
+        let c = test.replays.join("c.replay");
+        let move_to =
+            |generation, to: &Path| test.library.relocate(generation, a.to_str().unwrap(), to);
+        assert!(move_to(old, &b).is_err());
+        assert_eq!(fs::read_to_string(&a).unwrap(), "one");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "two");
+        test.list();
+        let current = test.library.recordings().0;
+        assert!(move_to(old, &c).is_err());
+        assert!(
+            test.library
+                .relocate(current, c.to_str().unwrap(), &a)
+                .is_err()
+        );
+        let time = fs::metadata(&a).unwrap().modified().unwrap();
+        fs::remove_file(&a).unwrap();
+        test.write("a.replay", "new");
+        File::options()
+            .write(true)
+            .open(&a)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        assert!(move_to(current, &c).is_err());
+        assert_eq!(fs::read_to_string(&a).unwrap(), "new");
+        assert!(!c.exists());
+        test.end();
+    }
+
+    #[test]
     fn an_id_that_is_read_later_keeps_the_edits() {
         for edit_first in [false, true] {
             let test = Test::new("recordings linked");
@@ -1112,6 +1239,18 @@ mod tests {
         assert!(matches!(error, Error::Changed), "{error}");
         test.note("a.replay", "mine");
         assert_eq!(test.notes(), pairs(&[("a.replay", "mine")]));
+        let from = test.replays.join("a.replay");
+        let to = test.replays.join("b.replay");
+        let generation = test.library.recordings().0;
+        test.library
+            .relocate(generation, from.to_str().unwrap(), &to)
+            .unwrap();
+        assert!(
+            test.library
+                .relocate(generation, to.to_str().unwrap(), &from)
+                .is_err()
+        );
+        assert_eq!(test.notes(), pairs(&[("b.replay", "mine")]));
         test.end();
     }
 
@@ -1188,6 +1327,9 @@ mod tests {
         symlink(&first, &link).unwrap();
         test.note("a.replay", "mine");
         assert_eq!(test.notes(), pairs(&[("a.replay", "mine")]));
+        let listed = test.library.recordings().1[0].1.clone();
+        let error = listed.checked_path().unwrap_err().to_string();
+        assert!(error.contains("symbolic link"), "{error}");
 
         let key = test.list_with(|_| {
             let list = test.rocket();
@@ -1197,6 +1339,7 @@ mod tests {
         })["a.replay"]
             .clone()
             .unwrap();
+        assert!(matches!(listed.checked_path(), Err(Error::Changed)));
         let error = test.edit(&key, Edit::Note("wrong")).unwrap_err();
         assert!(matches!(error, Error::Changed), "{error}");
         assert!(test.notes().is_empty());
@@ -1263,7 +1406,7 @@ mod tests {
 
     #[test]
     fn only_safe_identities_are_used() {
-        let before = Before::new([].iter());
+        let before = Before::new([].iter(), &HashMap::new());
         let new = |id, path| Listed::new(id, path, None, &before);
         assert!(new(None, "/gone/\u{FFFD}.replay").is_none());
         assert!(new(Some("0000-0000"), "/gone/\u{FFFD}.replay").is_none());
