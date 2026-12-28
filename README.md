@@ -18,7 +18,9 @@ Choose a specific player and open **Teammate records** to see wins and losses to
 
 Use the star on a replay to mark it as a favorite. In its details you can also give it a name, tags and a note. Changes are saved as you type, and the search finds them. The star next to **Filters** shows only favorites, and **Filters** can also show one tag. Skybox keeps all of this in its own data folder on your computer, never in the replay files.
 
-The name under **Your notes** only changes the title in Skybox. Under **File**, use **Rename file...** or **Move to folder...** to change the actual file location. Check both paths before confirming. Skybox never overwrites another file or moves files between drives. Your edits follow the replay, even without an embedded ID. Moving it out of the library leaves the library folder setting unchanged.
+The name under **Your notes** only changes the title in Skybox. Under **File**, use **Rename file...** or **Move to folder...** to change the actual file location. Check both paths before confirming. Your edits follow the replay, even without an embedded ID. Moving it out of the library leaves the library folder setting unchanged.
+
+Skybox never overwrites another file or moves files between drives. If the file system can't guarantee that a rename won't overwrite another file, Skybox leaves the original in place. This includes exFAT and FAT32 drives on macOS.
 
 Select a replay to see its details, then choose **Play replay**. Double-click or press Enter to play directly. You can also open any `.replay` file with **Open replay...** or by dragging it onto the window. Press `V` or the **3D** button to switch between 2D and 3D, the space bar to pause, and the arrow keys to go back or forward 5 seconds. Hold the pointer over a control to see its key.
 

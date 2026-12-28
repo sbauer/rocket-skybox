@@ -1102,6 +1102,25 @@ test.each(["Final.replay.replay", "Final.REPLAY"])("opening Rename preserves %s 
   expect(calls).toHaveLength(1);
 });
 
+test("cancelling native rename confirmation keeps the filename editable", async () => {
+  const { wrapper, list, calls } = start();
+  await list([known(1)]);
+  await wrapper.get(".replay").trigger("click");
+  await wrapper.get(".file-actions button").trigger("click");
+  const name = wrapper.get<HTMLInputElement>(".file-dialog input");
+  await name.setValue("Fianl");
+  await wrapper.get(".file-dialog form").trigger("submit");
+  await flushPromises();
+  await calls[1]!.answer(null);
+  expect(wrapper.find(".file-dialog[open]").exists()).toBe(true);
+  expect(document.activeElement).toBe(name.element);
+  expect(name.element.value).toBe("Fianl");
+  await name.setValue("Final");
+  await wrapper.get(".file-dialog form").trigger("submit");
+  await flushPromises();
+  expect(calls[2]).toMatchObject({ command: "move_replay", payload: { name: "Final.replay" } });
+});
+
 test("cancelling Rename or the folder picker returns focus to the invoking button", async () => {
   const { wrapper, list, calls } = start();
   await list([known(1)]);

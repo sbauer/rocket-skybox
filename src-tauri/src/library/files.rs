@@ -121,13 +121,7 @@ impl Library {
         let mut list = self.listed();
         let file = list.source(generation, path)?;
         let source = file.checked_path().map_err(|error| error.to_string())?;
-        rename_exclusive(source, to).map_err(|error| match error.kind() {
-            io::ErrorKind::AlreadyExists => "A file with that name already exists".to_string(),
-            io::ErrorKind::CrossesDevices => {
-                "Skybox can't move a replay between drives. The original is unchanged".to_string()
-            }
-            _ => format!("Couldn't move the replay: {error}"),
-        })?;
+        rename_exclusive(source, to).map_err(move_error)?;
         list.files.remove(path);
         // Rename changes ctime, and even mtime can be ahead of the local clock.
         // A failed metadata read must not turn a completed move into a reported failure.
@@ -135,6 +129,26 @@ impl Library {
             list.moved.insert(to.to_path_buf(), stamp);
         }
         Ok(())
+    }
+}
+
+fn move_error(error: io::Error) -> String {
+    let kind = match error.raw_os_error() {
+        #[cfg(target_os = "macos")]
+        Some(libc::ENOTSUP) => io::ErrorKind::Unsupported,
+        #[cfg(target_os = "linux")]
+        Some(libc::EINVAL) => io::ErrorKind::Unsupported,
+        _ => error.kind(),
+    };
+    match kind {
+        io::ErrorKind::AlreadyExists => "A file with that name already exists".into(),
+        io::ErrorKind::CrossesDevices => {
+            "Skybox can't move a replay between drives. The original is unchanged".into()
+        }
+        io::ErrorKind::Unsupported => {
+            "This drive can't guarantee a rename without overwriting another file. The original is unchanged".into()
+        }
+        _ => format!("Couldn't move the replay: {error}"),
     }
 }
 
@@ -194,6 +208,18 @@ fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn unsupported_exclusive_rename_explains_why_the_file_was_not_moved() {
+        #[cfg(target_os = "macos")]
+        let code = libc::ENOTSUP;
+        #[cfg(target_os = "linux")]
+        let code = libc::EINVAL;
+        let message = move_error(io::Error::from_raw_os_error(code));
+        assert!(message.contains("overwriting"), "{message}");
+        assert!(message.contains("original is unchanged"), "{message}");
+    }
 
     #[test]
     fn rename_only_changes_the_filename() {

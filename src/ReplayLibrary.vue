@@ -486,6 +486,10 @@ async function moveFile() {
     }
     moving.value = true;
     const destination = await moveReplay(scan.generation, row.path, name);
+    if (destination === null && name !== null && !playing && row === details.value && scan === library.value) {
+      nameInput.value?.focus();
+      return;
+    }
     fileDialog.value?.close();
     if (destination !== null) {
       movedTo.value = destination;
