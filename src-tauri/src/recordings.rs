@@ -586,6 +586,8 @@ pub fn edit(
     key: &str,
     edit: Edit,
 ) -> Result<Annotations, Error> {
+    // First, so that a refused edit doesn't create the database or read a whole file.
+    edit.check()?;
     let copies = library.copies(key);
     let replay = copies.first().ok_or(Error::Unknown)?;
     let Some(id) = &replay.id else {
@@ -794,6 +796,11 @@ mod tests {
         test.write("a.replay", "A1:a");
         test.write("b.replay", "no id");
         assert!(test.notes().is_empty());
+        assert!(!test.path.exists());
+        for key in test.list().into_values().flatten() {
+            assert!(test.edit(&key, Edit::Name(&"x".repeat(201))).is_err());
+            assert!(test.edit(&key, Edit::RemoveTag(" ")).is_err());
+        }
         assert!(!test.path.exists());
 
         test.note("a.replay", "first");

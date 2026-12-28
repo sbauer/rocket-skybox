@@ -147,13 +147,26 @@ pub struct Annotations {
 /// Changes one thing, so that it can't undo a change of another one.
 pub enum Edit<'a> {
     Favorite(bool),
-    /// An empty text removes it. The same goes for `Name`.
+    /// An empty text removes it. The same goes for `Name`. Both are saved while someone
+    /// types, so their spaces are kept: the window shows what was saved.
     Note(&'a str),
     Name(&'a str),
     /// If any recording has this tag with other upper and lower case, that one is used, so
     /// that all recordings with it can be found together.
     AddTag(&'a str),
     RemoveTag(&'a str),
+}
+
+impl Edit<'_> {
+    /// Checks the limits that don't depend on what is saved.
+    pub fn check(&self) -> Result<(), Error> {
+        match self {
+            Self::Favorite(_) => Ok(()),
+            Self::Note(note) => limited(note, MAX_NOTE).map(drop),
+            Self::Name(name) => limited(name, MAX_NAME).map(drop),
+            Self::AddTag(tag) | Self::RemoveTag(tag) => clean_tag(tag).map(drop),
+        }
+    }
 }
 
 impl Store {
