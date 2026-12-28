@@ -180,7 +180,7 @@ li { position: relative; min-width: 0 }
 .score { font-weight: 650 }
 .score .ff { display: inline-block; font-size: 10px; margin-right: 4px; color: var(--quiet) }
 .score .sep { margin: 0 2px; color: var(--quiet); font-weight: 450 }
-.score .team { font-size: 10px; font-weight: 700; letter-spacing: .02em; margin-right: 2px; opacity: .78; text-decoration: none }
+.score .team { font-size: 10px; font-weight: 700; letter-spacing: .02em; margin-right: 2px; color: var(--ink); text-decoration: none }
 .score .blue, .score .orange { display: inline-flex; align-items: baseline; padding: 1px 4px; border-radius: 5px; border: 1.5px solid transparent }
 .score .mine { background: color-mix(in srgb, currentColor 12%, transparent); border-color: currentColor }
 .blue { color: var(--accent) }
@@ -201,8 +201,8 @@ li { position: relative; min-width: 0 }
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 11px 14px 14px;
-  gap: 8px 0;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 42%);
+  gap: 8px 6px;
+  grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas: "date duration" "map map" "result score";
 }
 .cards .replay:hover { border-color: var(--accent) }
@@ -215,7 +215,7 @@ li { position: relative; min-width: 0 }
 .cards .result { grid-area: result }
 .cards .map { grid-area: map }
 .cards .map strong { font-size: 16px; letter-spacing: -.03em }
-.cards .score { grid-area: score; text-align: right; font-size: 18px; padding: 0 }
+.cards .score { grid-area: score; text-align: right; font-size: 16px; padding: 0 }
 .cards .score .team { font-size: 11px }
 .cards .single { grid-column: 1/-1 }
 .cards .single .replay {
@@ -241,6 +241,8 @@ li { position: relative; min-width: 0 }
   .switch button, .toolbar > button, .toolbar select { padding-inline: 6px }
   .toolbar h1:has(+ .switch), .table .duration, .perspective .hint { display: none }
   .table .fields { grid-template-columns: 22% minmax(0, 1fr) 21% 23%; font-size: 12px }
+  .cards .score { font-size: 14px }
+  .cards .score .team { font-size: 10px }
 }
 aside, dialog { overflow: auto; overflow-wrap: anywhere; padding: 20px var(--pad) }
 aside { width: clamp(328px, 29vw, 428px); border-left: 1px solid var(--line) }
