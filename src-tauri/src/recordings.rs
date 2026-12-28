@@ -181,14 +181,16 @@ impl Version {
         use std::os::unix::fs::MetadataExt;
         let seconds = Duration::from_secs(found.ctime().unsigned_abs());
         let changed = if found.ctime() < 0 {
-            SystemTime::UNIX_EPOCH - seconds
+            SystemTime::UNIX_EPOCH.checked_sub(seconds)
         } else {
-            SystemTime::UNIX_EPOCH + seconds
+            SystemTime::UNIX_EPOCH.checked_add(seconds)
         };
+        let part = Duration::from_nanos(found.ctime_nsec().unsigned_abs());
+        let changed = changed.and_then(|changed| changed.checked_add(part));
         Ok(Self {
             size: found.len(),
             modified: found.modified()?,
-            changed: changed + Duration::from_nanos(found.ctime_nsec().unsigned_abs()),
+            changed: changed.ok_or_else(|| io::Error::other("its time is not valid"))?,
         })
     }
 
@@ -280,7 +282,9 @@ fn seconds(time: &str) -> Option<i64> {
     };
     let [year, month, day] = numbers(date, '-')?;
     let [hour, minute, second] = numbers(clock, ':')?;
-    if !(0..=9999).contains(&year) || !(1..=12).contains(&month) {
+    let date = (0..=9999).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day);
+    let clock = (0..24).contains(&hour) && (0..60).contains(&minute) && (0..60).contains(&second);
+    if !date || !clock {
         return None;
     }
     // Years that start in March have the leap day at the end.
@@ -366,7 +370,16 @@ impl Serialize for Error {
 
 /// The database, opened when it is first needed. After an error, the next use tries again.
 #[derive(Default)]
-pub struct Database(Mutex<Option<Arc<Store>>>);
+pub struct Database(Mutex<Opened>);
+
+#[derive(Default)]
+struct Opened {
+    store: Option<Arc<Store>>,
+    /// Which file it is. Someone can put another one in its place.
+    file: Option<(u64, u64)>,
+    /// Whether there was a database since the app started.
+    existed: bool,
+}
 
 impl Database {
     fn open(&self, path: &Path) -> Result<Arc<Store>, Error> {
@@ -379,17 +392,46 @@ impl Database {
     }
 
     fn get(&self, path: &Path, create: bool) -> Result<Option<Arc<Store>>, Error> {
-        let mut store = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut opened = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         // Any other problem is an error of opening it, not a missing database.
         let missing =
             fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
-        match &*store {
-            // It was moved or deleted, so this is not an empty database.
-            Some(_) if missing => Err(Error::Missing),
-            Some(store) => Ok(Some(store.clone())),
-            None if missing && !create => Ok(None),
-            None => Ok(Some(store.insert(Arc::new(Store::open(path)?)).clone())),
+        if missing || opened.file != file_number(path) {
+            opened.store = None;
         }
+        if missing && opened.existed {
+            // It was moved or deleted, so this is not an empty database.
+            return Err(Error::Missing);
+        }
+        if missing && !create {
+            return Ok(None);
+        }
+        if let Some(store) = &opened.store {
+            return Ok(Some(store.clone()));
+        }
+        let store = Arc::new(Store::open(path)?);
+        *opened = Opened {
+            store: Some(store.clone()),
+            file: file_number(path),
+            existed: true,
+        };
+        Ok(Some(store))
+    }
+}
+
+/// Is different for another file at the same path. Windows doesn't need it, because there
+/// nobody can move or replace an open database.
+fn file_number(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let found = fs::metadata(path).ok()?;
+        Some((found.dev(), found.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
     }
 }
 
@@ -971,6 +1013,28 @@ mod tests {
         assert_eq!(test.notes(), pairs(&[("a.replay", "mine")]));
         test.note("a.replay", "again");
         assert_eq!(test.notes(), pairs(&[("a.replay", "again")]));
+
+        // It comes back as a copy, which is another file. The second time, nobody noticed
+        // that it was gone.
+        for (noticed, note) in [(true, "copy"), (false, "other copy")] {
+            fs::rename(data, &away).unwrap();
+            if noticed {
+                assert!(matches!(test.edits(), Err(Error::Missing)));
+            }
+            fs::create_dir(data).unwrap();
+            for entry in fs::read_dir(&away).unwrap() {
+                let entry = entry.unwrap();
+                fs::copy(entry.path(), data.join(entry.file_name())).unwrap();
+            }
+            assert_eq!(test.notes().len(), 1);
+            test.note("a.replay", note);
+            assert_eq!(test.notes(), pairs(&[("a.replay", note)]));
+            fs::remove_dir_all(&away).unwrap();
+        }
+        let store = Store::open(&test.path).unwrap();
+        let found = store.find(REPLAY_ID, "A1").unwrap().unwrap();
+        assert_eq!(store.annotations(found).unwrap().note, "other copy");
+        drop(store);
         test.end();
     }
 
@@ -1175,6 +1239,10 @@ mod tests {
             "2026-12-20",
             "2026-12-20T21:14:00",
             "2026-13-01T00:00:00Z",
+            "2026-02-99T00:00:00Z",
+            "2026-02-01T24:00:00Z",
+            "2026-02-01T00:60:00Z",
+            "2026-02-01T00:00:-1Z",
             "a-b-cTd:e:fZ",
         ] {
             assert_eq!(seconds(text), None, "{text}");
