@@ -169,6 +169,14 @@ function rowView(row: Row): MatchPerspective {
   return views.value.get(row.key) ?? { side: null, outcome: null, label: "" };
 }
 
+function scoreTitle(row: Row): string | undefined {
+  if (!row.score) return undefined;
+  const { side } = rowView(row);
+  const blue = `Blue${side === 0 ? sideTag.value : ""} ${row.score.blue}`;
+  const orange = `Orange${side === 1 ? sideTag.value : ""} ${row.score.orange}`;
+  return row.forfeit ? `Forfeit · ${blue} – ${orange}` : `${blue} – ${orange}`;
+}
+
 function matchSummary(row: Row): string[] {
   const { label } = rowView(row);
   return [
@@ -595,7 +603,7 @@ function followClick(event: MouseEvent) {
         role="list" @keydown="moveFocus">
         <li v-if="!cards && !playing" class="fields headings" aria-hidden="true">
           <span>Played</span><span>Replay</span><span class="roster">Players</span>
-          <span>Result</span><span>Score</span><span class="duration">Length</span>
+          <span>Result</span><span>Score (B–O)</span><span class="duration">Length</span>
         </li>
         <template v-for="group in visible" :key="group.rows[0]!.played ?? 'unknown'" v-memo="groupState(group)">
           <li v-if="cards" class="session" role="presentation">
@@ -641,11 +649,20 @@ function followClick(event: MouseEvent) {
               <span class="result" :class="rowView(row).outcome ?? ''">
                 {{ rowView(row).label || (row.readable ? "Unknown" : "File error") }}
               </span>
-              <span class="score">
-                <small v-if="row.forfeit" title="Forfeit">FF</small>
+              <span class="score" :title="scoreTitle(row)">
+                <small v-if="row.forfeit" class="ff" title="Forfeit">FF</small>
                 <template v-if="row.score">
-                  <span class="blue"><span class="hidden">Blue </span>{{ row.score.blue }}</span> –
-                  <span class="orange"><span class="hidden">Orange </span>{{ row.score.orange }}</span>
+                  <span class="blue" :class="{ mine: rowView(row).side === 0 }">
+                    <abbr class="team" aria-hidden="true">B</abbr>
+                    <span class="hidden">Blue{{ rowView(row).side === 0 ? sideTag : "" }} </span>
+                    {{ row.score.blue }}
+                  </span>
+                  <span class="sep" aria-hidden="true">–</span>
+                  <span class="orange" :class="{ mine: rowView(row).side === 1 }">
+                    <abbr class="team" aria-hidden="true">O</abbr>
+                    <span class="hidden">Orange{{ rowView(row).side === 1 ? sideTag : "" }} </span>
+                    {{ row.score.orange }}
+                  </span>
                 </template>
                 <template v-else>—</template>
               </span>
@@ -708,8 +725,8 @@ function followClick(event: MouseEvent) {
       <p>{{ details.details.join(" · ") }}</p>
       <p v-if="details.error">{{ details.error }}</p>
       <div v-if="details.score" class="stadium">
-        <div><span>Blue{{ detailsView?.side === 0 ? sideTag : "" }}</span>{{ details.score.blue }}</div>
-        <div><span>Orange{{ detailsView?.side === 1 ? sideTag : "" }}</span>{{ details.score.orange }}</div>
+        <div :class="{ mine: detailsView?.side === 0 }"><span>Blue{{ detailsView?.side === 0 ? sideTag : "" }}</span>{{ details.score.blue }}</div>
+        <div :class="{ mine: detailsView?.side === 1 }"><span>Orange{{ detailsView?.side === 1 ? sideTag : "" }}</span>{{ details.score.orange }}</div>
       </div>
       <p v-if="matchSummary(details).length">{{ matchSummary(details).join(" · ") }}</p>
       <button class="primary" tabindex="0" :disabled="busy || !details.readable" @click="select(details, true)">
