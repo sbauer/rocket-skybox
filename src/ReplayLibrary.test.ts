@@ -57,6 +57,7 @@ function unreadable(position: number, file: string): LibraryReplay {
 
 interface Call {
   command: string;
+  payload: unknown;
   answer: (result: unknown) => Promise<void>;
   fail: (error: unknown) => Promise<void>;
 }
@@ -82,6 +83,7 @@ function start(props: { busy?: boolean; current?: string } = {}, app: Partial<Ed
       : new Promise((resolve, reject) => {
         calls.push({
           command,
+          payload,
           answer: async (result) => {
             resolve(result);
             await flushPromises();
@@ -103,7 +105,7 @@ function start(props: { busy?: boolean; current?: string } = {}, app: Partial<Ed
     refresh: wrapper.get(".refresh"),
     calls,
     list: (replays: LibraryReplay[], directory = "/home/Demos") =>
-      calls.at(-1)!.answer({ directory, replays }),
+      calls.at(-1)!.answer({ directory, replays, generation: calls.length }),
     status: () => wrapper.get("[role=status]").text(),
     titles: () => wrapper.findAll(".title").map((title) => title.text()),
   };
@@ -1054,6 +1056,105 @@ const saved = (fields: Partial<SavedEdits> = {}): SavedEdits =>
 
 const known = (position: number, fields: object = {}) =>
   readable(position, { recording: `r:${position}`, ...fields });
+
+test.each(["Sessions", "Table"])("renaming a file in %s keeps the filters and selects its new path", async (layout) => {
+  const { wrapper, list, calls } = start({}, {
+    list: () => ({ "r:1": saved({ name: "My title", favorite: true }) }),
+  });
+  await list([known(1), known(2)]);
+  await flushPromises();
+  await wrapper.findAll(".switch button").find((button) => button.text() === layout)!.trigger("click");
+  await wrapper.get(".toolbar .star").trigger("click");
+  await wrapper.get(".search input").setValue("sovereign");
+  await wrapper.get(".replay").trigger("click");
+  await wrapper.get(".file-actions button").trigger("click");
+  const name = wrapper.get<HTMLInputElement>(".file-dialog input");
+  expect(name.element.value).toBe("1");
+  await name.setValue("Final.replay");
+  expect(wrapper.get(".file-dialog").text()).toContain("Save as Final.replay");
+  await wrapper.get(".file-dialog form").trigger("submit");
+  await flushPromises();
+  expect(calls[1]).toMatchObject({
+    command: "move_replay", payload: { generation: 1, path: "/d/1.replay", name: "Final.replay" },
+  });
+  await calls[1]!.answer("/d/Final.replay");
+  expect(calls[2]!.command).toBe("list_replays");
+  await list([known(2), known(1, { path: "/d/Final.replay", file: "Final.replay" })]);
+  await flushPromises();
+  expect(wrapper.get("aside h2").text()).toBe("My title");
+  expect(wrapper.get("aside").text()).toContain("Final.replay");
+  expect(wrapper.get<HTMLInputElement>(".search input").element.value).toBe("sovereign");
+  expect(wrapper.get(".toolbar .star").attributes("aria-pressed")).toBe("true");
+  await wrapper.get("aside .primary").trigger("click");
+  expect(wrapper.emitted("open")![0]![0]).toMatchObject({ path: "/d/Final.replay" });
+});
+
+test("moving waits for the focused tag and stops on a failed save", async () => {
+  let fail = (_error: unknown) => {};
+  const { wrapper, list, calls } = start({}, {
+    edit: () => new Promise((_, reject) => { fail = reject; }),
+  });
+  await list([known(1)]);
+  await flushPromises();
+  await wrapper.get(".replay").trigger("click");
+  const tag = wrapper.get<HTMLInputElement>(".edits input[list]");
+  tag.element.focus();
+  await tag.setValue("clutch");
+  await wrapper.get(".file-actions button:last-child").trigger("click");
+  await flushPromises();
+  expect(calls).toHaveLength(1);
+  fail({ kind: "other", message: "Database locked" });
+  await flushPromises();
+  expect(calls).toHaveLength(1);
+  expect(wrapper.find(".file-dialog[open]").exists()).toBe(false);
+  expect(wrapper.get(".notice").text()).toContain("Database locked");
+  expect(wrapper.get(".edits .error").text()).toContain("Try again");
+});
+
+test("cancelling while a save is pending never starts the move", async () => {
+  let finish = () => {};
+  const { wrapper, list, calls } = start({}, {
+    edit: () => new Promise((resolve) => { finish = () => resolve(saved({ note: "Final" })); }),
+  });
+  await list([known(1)]);
+  await flushPromises();
+  await wrapper.get(".replay").trigger("click");
+  await wrapper.get(".edits textarea").setValue("Final");
+  await wrapper.get(".file-actions button:last-child").trigger("click");
+  await wrapper.get(".file-dialog button[type=button]").trigger("click");
+  finish();
+  await flushPromises();
+  expect(calls).toHaveLength(1);
+  expect(wrapper.get(".edits small").text()).toBe("Saved");
+});
+
+test("a cancelled or failed move leaves the selection; success reports the destination", async () => {
+  const { wrapper, list, calls } = start();
+  await list([known(1)]);
+  await wrapper.get(".replay").trigger("click");
+  const move = wrapper.get(".file-actions button:last-child");
+  await move.trigger("click");
+  await flushPromises();
+  expect(calls[1]).toMatchObject({ command: "move_replay", payload: { generation: 1, path: "/d/1.replay", name: null } });
+  await calls[1]!.answer(null);
+  expect(wrapper.find(".file-dialog[open]").exists()).toBe(false);
+  expect(wrapper.get("aside").text()).toContain("1.replay");
+  await move.trigger("click");
+  await flushPromises();
+  await calls[2]!.fail("Already exists");
+  expect(wrapper.get(".file-dialog .error").text()).toBe("Already exists");
+  await wrapper.get(".file-dialog form").trigger("submit");
+  await flushPromises();
+  await calls[3]!.answer("/archive/1.replay");
+  expect(wrapper.find(".file-dialog[open]").exists()).toBe(false);
+  expect(wrapper.find(".file-actions").exists()).toBe(false);
+  expect(calls.map(({ command }) => command)).toEqual([
+    "list_replays", "move_replay", "move_replay", "move_replay", "list_replays",
+  ]);
+  await list([]);
+  expect(wrapper.find("aside").exists()).toBe(false);
+  expect(wrapper.get(".moved").text()).toContain("/archive/1.replay");
+});
 
 test("shows and finds what was saved, in both views", async () => {
   const { wrapper, list, titles } = start({}, {

@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 
 /** The replays directly in the library's folder, newest first. */
 export interface Library {
+  /** Identifies this scan, not the directory or any particular recording. */
+  generation: number;
   /** The full path of the folder. */
   directory: string;
   /** Empty for a folder without replays. */
@@ -159,4 +161,9 @@ export function resetReplayFolder(): Promise<boolean> {
  */
 export function openListedReplay(path: string): Promise<void> {
   return invoke<void>("open_listed_replay", { path });
+}
+
+/** Rename in place, or pick a folder if name is null. Returns null on cancellation. */
+export function moveReplay(generation: number, path: string, name: string | null): Promise<string | null> {
+  return invoke<string | null>("move_replay", { generation, path, name });
 }

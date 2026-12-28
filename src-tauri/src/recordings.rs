@@ -30,7 +30,7 @@ const REPLAY_ID: &str = "replay-id";
 /// The SHA-256 of the whole file. Another way to make it needs another name.
 const FINGERPRINT: &str = "sha256-v1";
 
-/// A readable replay as it was when it was listed.
+/// A replay file as it was when it was listed.
 #[derive(Debug)]
 pub struct Listed {
     id: Option<String>,
@@ -60,6 +60,8 @@ struct Stamp {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Version {
+    #[cfg(unix)]
+    identity: (u64, u64),
     size: u64,
     modified: SystemTime,
     /// When anything about the file changed. Unlike `modified`, programs can't set it.
@@ -68,7 +70,7 @@ struct Version {
 
 /// The time of a change can be this much too early: Linux takes it from a clock that only
 /// moves every few milliseconds.
-const CLOCK_STEP: Duration = Duration::from_millis(20);
+pub(crate) const CLOCK_STEP: Duration = Duration::from_millis(20);
 
 /// What was known before `rocket` started.
 pub struct Before {
@@ -120,6 +122,20 @@ impl Listed {
             }
         });
         (id.is_some() || file.is_some()).then_some(Self { id, file })
+    }
+
+    /// Moving a file needs a fresh check even if its fingerprint is already cached.
+    pub fn checked_path(&self) -> Result<&Path, Error> {
+        let file = self
+            .file
+            .as_ref()
+            .filter(|file| file.unchanged)
+            .ok_or(Error::Changed)?;
+        let metadata = fs::symlink_metadata(&file.path).map_err(Error::File)?;
+        if !metadata.is_file() || Stamp::new(&file.path).map_err(Error::File)? != file.stamp {
+            return Err(Error::Changed);
+        }
+        Ok(&file.path)
     }
 
     /// What makes this recording different from others, for its key. `list` is the number of
@@ -188,6 +204,7 @@ impl Version {
         let part = Duration::from_nanos(found.ctime_nsec().unsigned_abs());
         let changed = changed.and_then(|changed| changed.checked_add(part));
         Ok(Self {
+            identity: (found.dev(), found.ino()),
             size: found.len(),
             modified: found.modified()?,
             changed: changed.ok_or_else(|| io::Error::other("its time is not valid"))?,
@@ -937,6 +954,101 @@ mod tests {
             assert_eq!(test.count(), 1);
             test.end();
         }
+    }
+
+    #[test]
+    fn moving_one_copy_keeps_all_edits_after_restart() {
+        for content in ["A1:one", "one"] {
+            let mut test = Test::new("move replay");
+            test.write("a.replay", content);
+            test.write("copy.replay", content);
+            let key = test.list()["a.replay"].clone().unwrap();
+            for change in [
+                Edit::Favorite(true),
+                Edit::Name("Final"),
+                Edit::Note("Overtime"),
+                Edit::AddTag("League"),
+            ] {
+                test.edit(&key, change).unwrap();
+            }
+            let original = test.replays.join("a.replay");
+            let renamed = test.replays.join("new.replay");
+            let generation = test.library.recordings().0;
+            test.library
+                .relocate(generation, original.to_str().unwrap(), &renamed)
+                .unwrap();
+            assert!(!original.exists());
+            test.write("a.replay", "B2:other");
+            assert_eq!(
+                test.notes(),
+                pairs(&[("copy.replay", "Overtime"), ("new.replay", "Overtime")])
+            );
+
+            let archive = test.folder.join("archive");
+            fs::create_dir(&archive).unwrap();
+            let moved = archive.join("new.replay");
+            let generation = test.library.recordings().0;
+            test.library
+                .relocate(generation, renamed.to_str().unwrap(), &moved)
+                .unwrap();
+            assert!(!renamed.exists());
+            assert_eq!(fs::read_to_string(&moved).unwrap(), content);
+            assert_eq!(
+                fs::read_to_string(test.replays.join("copy.replay")).unwrap(),
+                content
+            );
+            test.replays = archive;
+            test.library = Library::default();
+            test.database = Database::default();
+            let key = test.list()["new.replay"].clone().unwrap();
+            let found = test.edits().unwrap();
+            let Found::Saved(saved) = &found[&key] else {
+                panic!("missing edits")
+            };
+            assert!(saved.favorite);
+            assert_eq!(saved.name, "Final");
+            assert_eq!(saved.note, "Overtime");
+            assert_eq!(saved.tags, ["League"]);
+            test.end();
+        }
+    }
+
+    #[test]
+    fn a_move_refuses_collisions_old_lists_and_replaced_files() {
+        let test = Test::new("refuse move");
+        test.write("a.replay", "one");
+        test.write("b.replay", "two");
+        test.list();
+        let old = test.library.recordings().0;
+        let a = test.replays.join("a.replay");
+        let b = test.replays.join("b.replay");
+        let c = test.replays.join("c.replay");
+        let move_to =
+            |generation, to: &Path| test.library.relocate(generation, a.to_str().unwrap(), to);
+        assert!(move_to(old, &b).is_err());
+        assert_eq!(fs::read_to_string(&a).unwrap(), "one");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "two");
+        test.list();
+        let current = test.library.recordings().0;
+        assert!(move_to(old, &c).is_err());
+        assert!(
+            test.library
+                .relocate(current, c.to_str().unwrap(), &a)
+                .is_err()
+        );
+        let time = fs::metadata(&a).unwrap().modified().unwrap();
+        fs::remove_file(&a).unwrap();
+        test.write("a.replay", "new");
+        File::options()
+            .write(true)
+            .open(&a)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        assert!(move_to(current, &c).is_err());
+        assert_eq!(fs::read_to_string(&a).unwrap(), "new");
+        assert!(!c.exists());
+        test.end();
     }
 
     #[test]

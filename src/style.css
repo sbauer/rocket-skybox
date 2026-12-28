@@ -125,6 +125,7 @@ li .star { position: absolute; top: 50%; right: 10px; transform: translateY(-50%
 li .star:hover, aside .star:hover { background: var(--hover) }
 .notice { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 var(--pad) 10px; padding: 8px 12px; border: 1px solid var(--loss); border-radius: 8px }
 .notice p { flex: 1 1 220px; min-width: 0; max-height: 60px; overflow: auto; overflow-wrap: anywhere; font-size: 13px }
+.notice.moved { border-color: var(--line) }
 footer { display: flex; gap: 10px; padding: 5px var(--pad); min-height: 27px; border-top: 1px solid var(--line) }
 ul { list-style: none; flex: 1; padding: 0; overflow: auto; border-top: 1px solid var(--line) }
 li { position: relative; min-width: 0 }
@@ -243,6 +244,8 @@ aside .close, dialog .close { float: right; padding: 5px; border: 0 }
 aside .star { float: right }
 aside p, dialog p { color: var(--quiet); margin: 8px 0; font-size: 13px }
 aside .primary { width: 100% }
+.file-actions { display: flex; flex-wrap: wrap; gap: 8px }
+.file-dialog label { grid-template-columns: auto 1fr; gap: 8px }
 .edits h3 { display: flex; justify-content: space-between; align-items: baseline }
 .edits label { display: grid; gap: 4px; margin-top: 10px; color: var(--quiet); font-size: 12px }
 .edits input, .edits textarea { width: 100%; color: var(--ink); background: var(--bg); font-size: 14px }
