@@ -38,7 +38,9 @@ test("the window has only the permissions the app uses", () => {
     "allow-open-dropped-replay",
     // These take no folder, and no path that is not in the library's list.
     "allow-list-replays",
+    "allow-replay-folder",
     "allow-choose-replay-folder",
+    "allow-reset-replay-folder",
     "allow-open-listed-replay",
   ]);
 });

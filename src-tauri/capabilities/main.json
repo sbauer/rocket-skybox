@@ -9,7 +9,9 @@
     "allow-open-replay",
     "allow-open-dropped-replay",
     "allow-list-replays",
+    "allow-replay-folder",
     "allow-choose-replay-folder",
+    "allow-reset-replay-folder",
     "allow-open-listed-replay"
   ]
 }

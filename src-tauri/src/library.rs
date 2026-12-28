@@ -13,7 +13,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, Runtime, WebviewWindow, async_runtime::spawn_blocking};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 use crate::{replay, rocket};
 
@@ -28,17 +28,10 @@ pub struct Library(Mutex<Listed>);
 struct Listed {
     /// The paths in the current list. Only these can be opened without the file dialog.
     paths: Vec<String>,
-    /// How many lists were started. Only the last one may become the current list, so
-    /// that a slow list of the folder before can't replace the one of a new folder.
+    /// Starting a list or changing the folder invalidates earlier scans.
     started: u64,
     /// Secret cached for this app session so player keys stay stable across refreshes.
     secret: Option<[u8; 32]>,
-}
-
-/// The app's settings, in a file in its configuration folder.
-#[derive(Serialize, Deserialize)]
-struct Settings {
-    replay_folder: PathBuf,
 }
 
 /// `rocket`'s list. Its `docs/json.md` describes the fields.
@@ -538,6 +531,16 @@ pub async fn list_replays<R: Runtime>(window: WebviewWindow<R>) -> Result<Replay
     .map_err(ListError::other)?
 }
 
+/// Read the override independently of a scan, which can stall on a disconnected drive.
+#[tauri::command]
+pub async fn replay_folder<R: Runtime>(
+    window: WebviewWindow<R>,
+) -> Result<Option<PathBuf>, String> {
+    spawn_blocking(move || remembered(&settings_file(&window)?).map_err(|error| error.message))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 /// Asks for the replay folder and remembers it. Returns whether one was picked.
 ///
 /// The caller can't choose the folder, because on Linux that could be the match
@@ -554,7 +557,35 @@ pub async fn choose_replay_folder<R: Runtime>(window: WebviewWindow<R>) -> Resul
             return Ok(false);
         };
         let folder = folder.into_path().map_err(|error| error.to_string())?;
-        remember(&settings_file(&window)?, folder)?;
+        window
+            .state::<Library>()
+            .change_folder(&settings_file(&window)?, Some(&folder))?;
+        Ok(true)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Like the picker, require a native user action even if the match frame calls this.
+#[tauri::command]
+pub async fn reset_replay_folder<R: Runtime>(window: WebviewWindow<R>) -> Result<bool, String> {
+    spawn_blocking(move || {
+        let confirmed = window
+            .dialog()
+            .message("Stop using the custom folder and let Skybox find your replay library? No files will be moved.")
+            .title("Use automatic location?")
+            .parent(&window)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Use automatic location".into(),
+                "Cancel".into(),
+            ))
+            .blocking_show();
+        if !confirmed {
+            return Ok(false);
+        }
+        window
+            .state::<Library>()
+            .change_folder(&settings_file(&window)?, None)?;
         Ok(true)
     })
     .await
@@ -582,6 +613,14 @@ pub async fn open_listed_replay<R: Runtime>(
 impl Library {
     fn listed(&self) -> MutexGuard<'_, Listed> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn change_folder(&self, settings: &Path, folder: Option<&Path>) -> Result<(), String> {
+        remember(settings, folder)?;
+        let mut listed = self.listed();
+        listed.started += 1;
+        listed.paths.clear();
+        Ok(())
     }
 
     fn list(
@@ -676,20 +715,27 @@ fn settings_file<R: Runtime>(window: &WebviewWindow<R>) -> Result<PathBuf, Strin
         .map_err(|error| format!("The settings folder was not found: {error}"))
 }
 
-/// Returns the remembered folder, or `None` if none was chosen yet.
+fn read_settings(
+    settings: &Path,
+) -> serde_json::Result<serde_json::Map<String, serde_json::Value>> {
+    match fs::read(settings) {
+        Ok(json) => serde_json::from_slice(&json),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(serde_json::Map::new()),
+        Err(error) => Err(serde_json::Error::io(error)),
+    }
+}
+
+/// Without an override, `rocket` handles discovery, including ROCKET_REPLAY_DIR.
 fn remembered(settings: &Path) -> Result<Option<PathBuf>, ListError> {
-    // Choosing a folder replaces the file, so that solves all of these.
     let invalid = |error: &dyn ToString| {
         let error = error.to_string();
         ListError::folder(format!("The remembered folder could not be read: {error}"))
     };
-    let json = match fs::read(settings) {
-        Ok(json) => json,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(invalid(&error)),
+    let mut values = read_settings(settings).map_err(|error| invalid(&error))?;
+    let Some(value) = values.remove("replay_folder") else {
+        return Ok(None);
     };
-    let Settings { replay_folder } =
-        serde_json::from_slice(&json).map_err(|error| invalid(&error))?;
+    let replay_folder: PathBuf = serde_json::from_value(value).map_err(|error| invalid(&error))?;
     // `rocket` would ignore an empty path, and look for others in the working folder.
     if !replay_folder.is_absolute() {
         return Err(invalid(&"it has no full path"));
@@ -697,11 +743,25 @@ fn remembered(settings: &Path) -> Result<Option<PathBuf>, ListError> {
     Ok(Some(replay_folder))
 }
 
-fn remember(settings: &Path, replay_folder: PathBuf) -> Result<(), String> {
-    // This fails for a path that is not Unicode. `rocket` could list such a folder,
-    // but its list would have paths that don't open.
-    let json = serde_json::to_vec(&Settings { replay_folder })
-        .map_err(|error| format!("This folder can't be used: {error}"))?;
+fn remember(settings: &Path, replay_folder: Option<&Path>) -> Result<(), String> {
+    let failure = if replay_folder.is_some() {
+        "The folder could not be remembered"
+    } else {
+        "The automatic location could not be restored"
+    };
+    let mut values = match read_settings(settings) {
+        // As before, an explicit choice can repair a broken settings file.
+        Err(error) if replay_folder.is_some() && !error.is_io() => serde_json::Map::new(),
+        result => result.map_err(|error| format!("{failure}: {error}"))?,
+    };
+    if let Some(folder) = replay_folder {
+        let path = serde_json::to_value(folder)
+            .map_err(|error| format!("This folder can't be used: {error}"))?;
+        values.insert("replay_folder".into(), path);
+    } else {
+        values.remove("replay_folder");
+    }
+    let json = serde_json::to_vec(&values).map_err(|error| format!("{failure}: {error}"))?;
     fs::create_dir_all(settings.parent().unwrap_or(settings))
         .and_then(|()| write_beside(settings, &json))
         .and_then(|new| {
@@ -710,7 +770,7 @@ fn remember(settings: &Path, replay_folder: PathBuf) -> Result<(), String> {
                 let _ = fs::remove_file(&new);
             })
         })
-        .map_err(|error| format!("The folder could not be remembered: {error}"))
+        .map_err(|error| format!("{failure}: {error}"))
 }
 
 /// Writes a new file next to `file` and returns its path. Nothing else writes to it,
@@ -1104,7 +1164,7 @@ mod tests {
             fs::write(folder.join(OsStr::from_bytes(name)), "not a replay").unwrap();
         }
         fs::write(folder.join("other.replay"), "not a replay").unwrap();
-        remember(&settings, folder.clone()).unwrap();
+        remember(&settings, Some(&folder)).unwrap();
         let library = Library::default();
         let replays = list(&library, &settings).unwrap().replays;
         assert_eq!(replays.len(), 3);
@@ -1211,9 +1271,12 @@ mod tests {
         assert!(error.message.contains(expected), "{}", error.message);
 
         // Choosing one of them is the way out.
-        remember(&settings, folders[1].clone()).unwrap();
+        remember(&settings, Some(&folders[1])).unwrap();
         let replays = library.list(&settings, run).unwrap();
         assert_eq!(Path::new(&replays.directory), folders[1]);
+        library.change_folder(&settings, None).unwrap();
+        let error = Library::default().list(&settings, run).unwrap_err();
+        assert!(error.message.contains(expected), "{}", error.message);
         fs::remove_dir_all(home).unwrap();
     }
 
@@ -1226,14 +1289,14 @@ mod tests {
         fs::create_dir(&second).unwrap();
         let library = Library::default();
 
-        remember(&settings, first.clone()).unwrap();
+        library.change_folder(&settings, Some(&first)).unwrap();
         let empty = list(&library, &settings).unwrap();
         assert_eq!(Path::new(&empty.directory), first);
         assert!(empty.replays.is_empty());
 
         fs::write(second.join("kaputt ü.replay"), "not a replay").unwrap();
         fs::write(second.join("notes.txt"), "not a replay").unwrap();
-        remember(&settings, second.clone()).unwrap();
+        library.change_folder(&settings, Some(&second)).unwrap();
         // As after a new start of the app, nothing but the file is needed.
         let library = Library::default();
         let replays = list(&library, &settings).unwrap().replays;
@@ -1259,7 +1322,7 @@ mod tests {
         let folder = test_folder("link");
         let settings = folder.join("settings.json");
         std::os::unix::fs::symlink("gone", folder.join("link.replay")).unwrap();
-        remember(&settings, folder.clone()).unwrap();
+        remember(&settings, Some(&folder)).unwrap();
         let replays = list(&Library::default(), &settings).unwrap().replays;
         assert_eq!(replays.len(), 1);
         assert!(matches!(replays[0].status, Status::Unreadable));
@@ -1275,7 +1338,7 @@ mod tests {
         let replays = folder.join("replays");
         fs::create_dir(&replays).unwrap();
         fs::write(replays.join("a.replay"), "not a replay").unwrap();
-        remember(&settings, replays.clone()).unwrap();
+        remember(&settings, Some(&replays)).unwrap();
         let library = Library::default();
         let path = list(&library, &settings).unwrap().replays[0].path.clone();
 
@@ -1285,10 +1348,61 @@ mod tests {
         let expected = "read replay directory";
         assert!(error.message.contains(expected), "{}", error.message);
         assert!(library.find(&path).is_err());
+        assert_eq!(remembered(&settings).unwrap().as_ref(), Some(&replays));
 
         // It can be on a drive that comes back.
         fs::create_dir(&replays).unwrap();
         assert!(list(&library, &settings).unwrap().replays.is_empty());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn reset_keeps_other_settings_and_invalidates_the_old_list_and_refresh() {
+        let folder = test_folder("reset folder");
+        let settings = folder.join("settings.json");
+        let other = serde_json::json!({ "appearance": {"theme": "dark"} });
+        fs::write(&settings, other.to_string()).unwrap();
+        let library = Library::default();
+        library.change_folder(&settings, Some(&folder)).unwrap();
+        library.list(&settings, |_| Ok(json(1, READABLE))).unwrap();
+        let refresh = library.list(&settings, |_| {
+            library.change_folder(&settings, None).unwrap();
+            assert!(library.find("/d/a.replay").is_err());
+            Ok(json(1, READABLE))
+        });
+        assert_eq!(refresh.unwrap_err().kind, ErrorKind::Outdated);
+        assert!(library.find("/d/a.replay").is_err());
+        assert_eq!(
+            read_settings(&settings).unwrap(),
+            *other.as_object().unwrap()
+        );
+        assert_eq!(remembered(&settings).unwrap(), None);
+        let after_restart = Library::default().list(&settings, |args| {
+            assert_eq!(args, ["replays", "list", "--format", "json"]);
+            Ok(json(1, ""))
+        });
+        assert!(after_restart.unwrap().replays.is_empty());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn reset_removes_an_invalid_override_but_never_replaces_damaged_json() {
+        let folder = test_folder("reset damaged settings");
+        let settings = folder.join("settings.json");
+        fs::write(&settings, r#"{"replay_folder":"relative","theme":"dark"}"#).unwrap();
+        assert!(remembered(&settings).is_err());
+        remember(&settings, None).unwrap();
+        assert_eq!(remembered(&settings).unwrap(), None);
+        assert_eq!(read_settings(&settings).unwrap()["theme"], "dark");
+
+        let broken = r#"{"theme":"dark""#;
+        fs::write(&settings, broken).unwrap();
+        let error = remember(&settings, None).unwrap_err();
+        assert!(
+            error.starts_with("The automatic location could not be restored:"),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(&settings).unwrap(), broken);
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1298,7 +1412,7 @@ mod tests {
         let settings = folder.join("settings.json");
         for content in [
             "",
-            "{}",
+            "{",
             r#"{"replay_folder": ""}"#,
             r#"{"replay_folder": "replays"}"#,
         ] {
@@ -1308,9 +1422,9 @@ mod tests {
             assert_eq!(error.kind, ErrorKind::Folder, "{content}");
             let expected = "remembered folder could not be read";
             assert!(error.message.contains(expected), "{}", error.message);
+            remember(&settings, Some(&folder)).unwrap();
+            assert_eq!(remembered(&settings).unwrap().as_ref(), Some(&folder));
         }
-        remember(&settings, folder.clone()).unwrap();
-        assert_eq!(remembered(&settings).unwrap(), Some(folder.clone()));
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1335,7 +1449,7 @@ mod tests {
         // A folder in its place can't be replaced by a file.
         let settings = folder.join("settings.json");
         fs::create_dir(&settings).unwrap();
-        let error = remember(&settings, folder.clone()).unwrap_err();
+        let error = remember(&settings, Some(&folder)).unwrap_err();
         assert!(error.contains("could not be remembered"), "{error}");
         let left = fs::read_dir(&folder).unwrap();
         let left: Vec<_> = left.map(|entry| entry.unwrap().path()).collect();
@@ -1348,7 +1462,7 @@ mod tests {
         let folder = test_folder("unusable settings");
         let file = folder.join("file");
         fs::write(&file, "").unwrap();
-        let error = remember(&file.join("settings.json"), folder.clone()).unwrap_err();
+        let error = remember(&file.join("settings.json"), Some(&folder)).unwrap_err();
         assert!(error.contains("could not be remembered"), "{error}");
         fs::remove_dir_all(folder).unwrap();
     }
@@ -1361,7 +1475,7 @@ mod tests {
         let folder = test_folder("not unicode");
         let settings = folder.join("settings.json");
         let name = OsStr::from_bytes(b"/replays \xff");
-        let error = remember(&settings, name.into()).unwrap_err();
+        let error = remember(&settings, Some(Path::new(name))).unwrap_err();
         assert!(error.contains("This folder can't be used"), "{error}");
         assert!(!settings.exists());
         fs::remove_dir_all(folder).unwrap();

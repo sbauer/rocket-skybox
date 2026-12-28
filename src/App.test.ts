@@ -57,6 +57,7 @@ async function start(system = "macos", replays = [listed]) {
   const openings: Opening[] = [];
   mockIPC((command, payload) => {
     if (command === "list_replays") return { directory: "/d", replays };
+    if (command === "replay_folder") return null;
     if (command === "plugin:app|version") return "1.2.3";
     const { loading, ...others } = payload as { loading: Channel<string> };
     if (command === "open_listed_replay") expect(payload).toEqual({ path: listed.path });

@@ -229,6 +229,12 @@ aside section, aside .saved-by, dialog h3 { border-top: 1px solid var(--line); m
 .stadium div:last-child span { color: #ffd1a9 }
 dialog { color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 14px; width: 420px }
 dialog::backdrop { background: #06132966 }
+.library-settings { width: 520px }
+.library-settings .buttons { flex-wrap: wrap }
+.library-settings .buttons button:first-child { margin-right: auto }
+.location { display: grid; gap: 4px; margin: 12px 0; padding: 12px; background: var(--bg); border-radius: 8px }
+.location bdi { white-space: pre-wrap; user-select: text }
+.location span { color: var(--quiet) }
 dialog label { display: grid; grid-template-columns: 30% 1fr; align-items: center; margin-top: 12px }
 .buttons { margin-top: 20px; justify-content: space-between }
 .library .message { margin: auto; padding: var(--pad); overflow: auto; overflow-wrap: anywhere; text-align: center }
