@@ -625,13 +625,13 @@ test("unreadable files show their names and errors but can't start playback", as
   expect(wrapper.get("aside .primary").attributes()).toHaveProperty("disabled");
   await row.trigger("click", { detail: 2 });
   await wrapper.get(".switch button:last-child").trigger("click");
-  const other = wrapper.findAll("li button")[2]!;
+  const other = wrapper.findAll(".replay")[2]!;
   expect(other.attributes("title")).toBe(file);
   await other.trigger("keydown", { key: "Enter" });
   expect(wrapper.get("aside").text()).toContain(file);
   expect(wrapper.find("img").exists()).toBe(false);
   expect(wrapper.emitted("open")).toBeUndefined();
-  await wrapper.get("li button").trigger("keydown", { key: "Enter" });
+  await wrapper.get(".replay").trigger("keydown", { key: "Enter" });
   expect(wrapper.emitted("open")).toHaveLength(1);
 });
 
@@ -1046,7 +1046,7 @@ test("filtering out the middle games keeps one session and a shared selection in
   await wrapper.get(".switch button:last-child").trigger("click");
   expect(wrapper.findAll(".table .replay")).toHaveLength(2);
   expect(wrapper.get("aside").text()).toContain("5.replay");
-  await wrapper.get(".toolbar select").setValue("true");
+  await wrapper.get(".toolbar select").setValue("played:asc");
   expect(wrapper.findAll(".replay")[1]!.attributes("aria-current")).toBe("true");
   expect(wrapper.emitted("open")).toBeUndefined();
 });
@@ -1457,4 +1457,232 @@ test("keys work on the star and in the note", async () => {
   note.element.focus();
   await note.trigger("keydown", { key: "/" });
   expect(document.activeElement).toBe(note.element);
+});
+
+test("table column headings sort Played, Replay, Result and Length with aria-sort and menu sync", async () => {
+  const sky0 = { id: "a:sky", name: "Sky", team: 0, is_bot: false };
+  const sky1 = { id: "a:sky", name: "Sky", team: 1, is_bot: false };
+  const { wrapper, list } = start({}, {
+    list: () => ({
+      "r:2": saved({ name: "Alpha opener" }),
+    }),
+  });
+  await list([
+    known(1, { date: "2026-12-20 21-48-00", map: "UtopiaStadium_P", length_seconds: 599, winner: 1, players: [sky0] }),
+    known(2, { date: "2026-12-20 21-35-00", map: "Stadium_P", length_seconds: 600, winner: 0, players: [sky0] }),
+    known(3, { date: "2026-01-05 10-00-00", map: "Park_P", length_seconds: 300, winner: 1, players: [sky1] }),
+    known(4, { date: "2025-12-25 18-00-00", map: "street_p", length_seconds: null, winner: null, players: [sky0] }),
+    unreadable(5, "aaa-broken.replay"),
+  ]);
+  await flushPromises();
+  await wrapper.get('[aria-label="Viewing as"]').setValue("a:sky");
+  await wrapper.get(".switch button:last-child").trigger("click");
+
+  expect(wrapper.get("ul").attributes("role")).toBe("table");
+  const headingsRow = wrapper.get(".headings");
+  expect(headingsRow.attributes("aria-hidden")).toBeUndefined();
+  expect(headingsRow.attributes("role")).toBe("row");
+  const columnHeaders = headingsRow.findAll('[role="columnheader"]');
+  expect(columnHeaders.map((h) => h.text())).toEqual([
+    "Played", "Replay", "Players", "Result", "Score", "Length", "Favorite",
+  ]);
+  // Every data row spans the 6 replay columns plus a dedicated Favorite cell.
+  const firstDataRow = wrapper.findAll('li[role="row"]')[1]!;
+  const cells = firstDataRow.findAll('[role="cell"]');
+  expect(cells).toHaveLength(2);
+  expect(cells[0]!.attributes("aria-colspan")).toBe("6");
+  const sortHeaders = headingsRow.findAll('[role="columnheader"][aria-sort]');
+  const sortButtons = headingsRow.findAll("button.sort-heading");
+  expect(sortButtons.map((b) => b.text())).toEqual(["Played", "Replay", "Result", "Length"]);
+  expect(sortButtons.every((b) => b.attributes("tabindex") === "0")).toBe(true);
+  expect(sortButtons.every((b) => b.attributes("aria-sort") === undefined)).toBe(true);
+  // Players, Score and Favorite remain non-sortable static headings.
+  expect(columnHeaders.filter((h) => h.attributes("aria-sort") === undefined).map((s) => s.text()))
+    .toEqual(["Players", "Score", "Favorite"]);
+
+  const files = () => wrapper.findAll(".replay").map((row) => row.attributes("title"));
+  const menu = wrapper.get<HTMLSelectElement>('[aria-label="Sort by"]');
+  const ariaSorts = () => sortHeaders.map((h) => h.attributes("aria-sort"));
+
+  // Default: Played descending (Newest), unreadable/undated last.
+  expect(ariaSorts()).toEqual(["descending", "none", "none", "none"]);
+  expect(menu.element.value).toBe("played:desc");
+  expect(files()).toEqual(["1.replay", "2.replay", "3.replay", "4.replay", "aaa-broken.replay"]);
+  expect(wrapper.find("aside, [aria-current=true]").exists()).toBe(false);
+
+  // Keyboard events on heading buttons are not intercepted by row navigation.
+  const playedHeading = sortButtons[0]!.element as HTMLButtonElement;
+  playedHeading.focus();
+  for (const key of ["Enter", " "]) {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    playedHeading.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+  }
+
+  // Toggle Played -> ascending (Oldest), undated/unreadable still last; selection remains empty.
+  await sortButtons[0]!.trigger("click");
+  expect(ariaSorts()).toEqual(["ascending", "none", "none", "none"]);
+  expect(menu.element.value).toBe("played:asc");
+  expect(files()).toEqual(["4.replay", "3.replay", "2.replay", "1.replay", "aaa-broken.replay"]);
+  expect(wrapper.find("aside, [aria-current=true]").exists()).toBe(false);
+
+  // Sort by Length -> descending (Longest: 10:00 before 9:59 before 5:00, null & unreadable last).
+  await sortButtons[3]!.trigger("click");
+  expect(ariaSorts()).toEqual(["none", "none", "none", "descending"]);
+  expect(menu.element.value).toBe("length:desc");
+  expect(files()).toEqual(["2.replay", "1.replay", "3.replay", "4.replay", "aaa-broken.replay"]);
+
+  // Toggle Length -> ascending (Shortest: 5:00 before 9:59 before 10:00, null & unreadable still last).
+  await sortButtons[3]!.trigger("click");
+  expect(ariaSorts()).toEqual(["none", "none", "none", "ascending"]);
+  expect(menu.element.value).toBe("length:asc");
+  expect(files()).toEqual(["3.replay", "1.replay", "2.replay", "4.replay", "aaa-broken.replay"]);
+
+  // Sort by Replay -> ascending (uses custom name "Alpha opener", unreadable last).
+  await sortButtons[1]!.trigger("click");
+  expect(ariaSorts()).toEqual(["none", "ascending", "none", "none"]);
+  expect(menu.element.value).toBe("replay:asc");
+  expect(files()).toEqual(["2.replay", "3.replay", "4.replay", "1.replay", "aaa-broken.replay"]);
+
+  // Toggle Replay -> descending.
+  await sortButtons[1]!.trigger("click");
+  expect(ariaSorts()).toEqual(["none", "descending", "none", "none"]);
+  expect(menu.element.value).toBe("replay:desc");
+  expect(files()).toEqual(["1.replay", "4.replay", "3.replay", "2.replay", "aaa-broken.replay"]);
+
+  // Sort by Result -> descending (Wins first, ties newest-first, Unknown then File error last).
+  await sortButtons[2]!.trigger("click");
+  expect(ariaSorts()).toEqual(["none", "none", "descending", "none"]);
+  expect(menu.element.value).toBe("result:desc");
+  expect(files()).toEqual(["2.replay", "3.replay", "1.replay", "4.replay", "aaa-broken.replay"]);
+
+  // Toggle Result -> ascending (Losses first, Unknown then File error still last).
+  await sortButtons[2]!.trigger("click");
+  expect(ariaSorts()).toEqual(["none", "none", "ascending", "none"]);
+  expect(menu.element.value).toBe("result:asc");
+  expect(files()).toEqual(["1.replay", "2.replay", "3.replay", "4.replay", "aaa-broken.replay"]);
+
+  // Menu drives heading aria-sort and resets scroll position.
+  const listEl = wrapper.get("ul").element;
+  listEl.scrollTop = 240;
+  await menu.setValue("played:desc");
+  expect(ariaSorts()).toEqual(["descending", "none", "none", "none"]);
+  expect(listEl.scrollTop).toBe(0);
+
+  // Clearing viewer disables Result sorting and falls back to Newest if Result was active.
+  await sortButtons[2]!.trigger("click");
+  expect(menu.element.value).toBe("result:desc");
+  await wrapper.get('[aria-label="Viewing as"]').setValue("");
+  expect(menu.element.value).toBe("played:desc");
+  expect(sortButtons[2]!.attributes("aria-disabled")).toBe("true");
+  expect(sortButtons[2]!.attributes("title")).toContain("Viewing as");
+  expect(columnHeaders[3]!.attributes("aria-sort")).toBeUndefined();
+  expect(menu.get('option[value="result:desc"]').attributes("disabled")).toBeDefined();
+  expect(menu.get('option[value="result:asc"]').attributes("disabled")).toBeDefined();
+  await sortButtons[2]!.trigger("click");
+  expect(menu.element.value).toBe("played:desc");
+});
+
+test("sorting preserves filters, selection, keyboard navigation, playback order and session grouping", async () => {
+  const sky0 = { id: "a:sky", name: "Sky", team: 0, is_bot: false };
+  const nova0 = { id: "a:nova", name: "Nova", team: 0, is_bot: false };
+  const { wrapper, list } = start({}, {
+    list: () => ({
+      "r:1": saved({ favorite: true, tags: ["Ranked"] }),
+      "r:2": saved({ favorite: true, tags: ["Ranked"] }),
+      "r:3": saved({ favorite: true, tags: ["Ranked"] }),
+      "r:4": saved({ favorite: false, tags: ["Casual"] }),
+    }),
+  });
+  await list([
+    // Session 1: 21:35 – 21:48
+    known(1, { date: "2026-12-20 21-48-00", map: "Stadium_P", length_seconds: 310, winner: 0, players: [sky0, nova0] }),
+    known(2, { date: "2026-12-20 21-35-00", map: "Park_P", length_seconds: 520, winner: 1, players: [sky0, nova0] }),
+    // Session 2: 19:00 (> 1h gap)
+    known(3, { date: "2026-12-20 19-00-00", map: "street_p", length_seconds: 400, winner: 0, players: [sky0, nova0] }),
+    // Filtered out by favorite/tag
+    known(4, { date: "2026-12-20 18-50-00", map: "EuroStadium_P", length_seconds: 700, winner: 0, players: [sky0] }),
+  ]);
+  await flushPromises();
+
+  await wrapper.get('[aria-label="Viewing as"]').setValue("a:sky");
+  await wrapper.get(".toolbar .star").trigger("click");
+  await wrapper.get("select[aria-label=Tag]").setValue("Ranked");
+  await wrapper.get(".leaders button").trigger("click");
+  await wrapper.get(".switch button:last-child").trigger("click");
+
+  // Select 1.replay before sorting.
+  await wrapper.findAll(".replay")[0]!.trigger("click");
+  expect(wrapper.get("aside").text()).toContain("1.replay");
+
+  // Sort by Length descending: 2.replay (520s), 3.replay (400s), 1.replay (310s).
+  await wrapper.findAll(".headings button.sort-heading")[3]!.trigger("click");
+  const files = () => wrapper.findAll(".replay").map((row) => row.attributes("title"));
+  expect(files()).toEqual(["2.replay", "3.replay", "1.replay"]);
+  // Filters and selection are preserved.
+  expect(wrapper.get(".chips").text()).toContain("Favorites");
+  expect(wrapper.get(".chips").text()).toContain("Tag: Ranked");
+  expect(wrapper.get(".chips").text()).toContain("Nova");
+  expect(wrapper.get("aside").text()).toContain("1.replay");
+  expect(wrapper.findAll(".replay")[2]!.attributes("aria-current")).toBe("true");
+
+  // Keyboard navigation follows the displayed sorted order.
+  const rows = wrapper.findAll<HTMLButtonElement>(".replay");
+  rows[0]!.element.focus();
+  await rows[0]!.trigger("keydown", { key: "ArrowDown" });
+  expect(document.activeElement).toBe(rows[1]!.element);
+  await rows[1]!.trigger("keydown", { key: "Enter" });
+  expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/3.replay" }]]);
+
+  // Compact playback list follows the displayed sorted order from Table.
+  await wrapper.setProps({ playing: true, current: "1 /d/3.replay" });
+  expect(files()).toEqual(["2.replay", "3.replay", "1.replay"]);
+  await wrapper.setProps({ playing: false, current: null });
+
+  // Switching to Sessions keeps the two chronological sessions intact without splitting.
+  await wrapper.get(".switch button:first-child").trigger("click");
+  expect(wrapper.findAll(".session")).toHaveLength(2);
+  expect(wrapper.findAll(".session small").map((s) => s.text())).toEqual(["2 replays", "1 of 2 replays"]);
+  // Session 1 still groups 2.replay and 1.replay together (sorted by length inside session), Session 2 has 3.replay.
+  expect(files()).toEqual(["2.replay", "1.replay", "3.replay"]);
+  // Session 1's label stays chronological (earliest – latest).
+  const firstHeading = wrapper.get(".session h2").text();
+  expect(firstHeading).toContain("–");
+  expect(firstHeading.indexOf("35")).toBeLessThan(firstHeading.indexOf("48"));
+
+  // Switching back to Table restores the flat cross-session Length order.
+  await wrapper.get(".switch button:last-child").trigger("click");
+  expect(files()).toEqual(["2.replay", "3.replay", "1.replay"]);
+});
+
+test("500 replays sort cleanly in Table by Length, Replay and Played", async () => {
+  const { wrapper, list } = start();
+  const replays = Array.from({ length: 500 }, (_, i) => {
+    const minute = String(i % 60).padStart(2, "0");
+    const hour = String(Math.floor(i / 60) % 24).padStart(2, "0");
+    const day = String(1 + Math.floor(i / (60 * 24))).padStart(2, "0");
+    return readable(i + 1, {
+      date: `2026-12-${day} ${hour}-${minute}-00`,
+      length_seconds: ((i * 73) % 900) + 120,
+    });
+  });
+  await list(replays);
+  await wrapper.get(".switch button:last-child").trigger("click");
+  const sortButtons = wrapper.findAll(".headings button.sort-heading");
+
+  await sortButtons[3]!.trigger("click");
+  const lengths = wrapper.findAll(".replay .duration").map((el) => {
+    const [m, s] = el.text().replace("~", "").split(":").map(Number);
+    return m! * 60 + s!;
+  });
+  expect(lengths).toHaveLength(500);
+  for (let i = 1; i < lengths.length; i++) {
+    expect(lengths[i - 1]).toBeGreaterThanOrEqual(lengths[i]!);
+  }
+
+  await sortButtons[0]!.trigger("click");
+  expect(wrapper.findAll(".replay")).toHaveLength(500);
+  expect(wrapper.findAll(".replay")[0]!.attributes("title")).toBe("500.replay");
+  await sortButtons[0]!.trigger("click");
+  expect(wrapper.findAll(".replay")[0]!.attributes("title")).toBe("1.replay");
 });
