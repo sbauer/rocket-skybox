@@ -297,7 +297,7 @@ aside .primary { width: 100%; font-size: 14px }
 .detail-head button, .organize button { border: 0; padding: 5px; color: var(--quiet); flex-shrink: 0 }
 .subtitle { margin: 1px 0 15px }
 .meta { justify-content: space-between; font-size: 13px; margin: 12px 0 16px; font-weight: 550 }
-.meta span:last-child { flex-shrink: 0 }
+.meta .length { flex-shrink: 0 }
 .meta svg { color: var(--quiet); width: 15px }
 .tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--line); margin-top: 14px }
 .tabs button { padding: 11px 1px; border: 0; border-radius: 0; color: var(--quiet) }
@@ -306,7 +306,9 @@ aside .primary { width: 100%; font-size: 14px }
 .stats th, .stats td { padding: 5px 0; font-weight: 550 }
 .stats thead { color: var(--quiet); font-size: 10px }
 .stats th:first-child { width: 35%; text-align: left }
-.stats tbody th { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.player-name { display: flex; gap: 3px; white-space: nowrap }
+.player-name bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.player-name span { flex-shrink: 0 }
 .stats thead th:first-child { font-size: 13px; font-weight: 700 }
 .stats th:first-child:nth-last-child(2) { width: 75% }
 .saved-by { font-size: 12px; margin: 0 }

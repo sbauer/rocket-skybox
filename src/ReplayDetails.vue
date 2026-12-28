@@ -66,7 +66,7 @@ async function done() {
       </div>
       <div class="meta">
         <span><bdi>{{ row.details[1] }}</bdi> {{ row.teamSize }}</span>
-        <span v-if="row.duration" title="Estimated length"><Icon name="clock" />~{{ row.duration }}</span>
+        <span v-if="row.duration" class="length" title="Estimated length"><Icon name="clock" />~{{ row.duration }}</span>
       </div>
     </template>
     <button class="primary" tabindex="0" :disabled="busy || !row.readable" @click="$emit('play')">
@@ -91,7 +91,12 @@ async function done() {
             </tr></thead>
             <tbody>
               <tr v-for="(player, i) in team.players" :key="i">
-                <th scope="row" :title="player.label"><bdi>{{ player.label }}</bdi>{{ team.team !== null && player.id === viewer && view.side === team.team ? " · You" : "" }}</th>
+                <th scope="row" :title="player.label">
+                  <span class="player-name">
+                    <bdi>{{ player.label }}</bdi>
+                    <span v-if="team.team !== null && player.id === viewer && view.side === team.team"> · You</span>
+                  </span>
+                </th>
                 <td v-for="(_, key) in columns" :key="key">{{ player.stats[key] ?? "—" }}</td>
               </tr>
             </tbody>

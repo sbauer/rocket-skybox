@@ -1088,6 +1088,28 @@ test("details group recorded stats by team, keep zeros and never infer goal time
   expect(wrapper.get(".stadium").text().match(/\?/g)).toHaveLength(2);
 });
 
+test("long player names leave room for the viewer marker and a long mode can shrink without a clock", async () => {
+  const { wrapper, list } = start();
+  await list([known(1, {
+    match_type: "Custom Tournament Match With A Long Mode Name", team_size: 2, length_seconds: null,
+    players: [
+      { id: "a:first", name: "MidnightStriker27", team: 0 },
+      { id: "a:second", name: "MidnightStriker28", team: 0 },
+    ],
+  })]);
+  await wrapper.get('[aria-label="Viewing as"]').setValue("a:first");
+  await wrapper.get(".replay").trigger("click");
+  const [mine, other] = wrapper.findAll(".stats tbody th");
+  expect(mine!.attributes("title")).toBe("MidnightStriker27");
+  expect(getComputedStyle(mine!.get("bdi").element).textOverflow).toBe("ellipsis");
+  const marker = mine!.get("bdi + span");
+  expect(marker.text()).toBe("· You");
+  expect(getComputedStyle(marker.element).flexShrink).toBe("0");
+  expect(other!.text()).toBe("MidnightStriker28");
+  expect(wrapper.find(".meta svg").exists()).toBe(false);
+  expect(getComputedStyle(wrapper.get(".meta > span").element).flexShrink).not.toBe("0");
+});
+
 test("shows saved tags, reads notes as text and returns from editing with the last tag saved", async () => {
   const state = saved({ tags: ["Review"], note: HOSTILE });
   const { wrapper, list } = start({}, {
