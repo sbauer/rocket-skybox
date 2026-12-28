@@ -6,7 +6,9 @@ fn main() {
         "open_replay",
         "open_dropped_replay",
         "list_replays",
+        "replay_folder",
         "choose_replay_folder",
+        "reset_replay_folder",
         "open_listed_replay",
         "list_edits",
     ]);

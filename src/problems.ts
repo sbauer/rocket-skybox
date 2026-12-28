@@ -38,7 +38,7 @@ export function explain(error: unknown): Problem | null {
   }
   return {
     title: "The replay folder can't be opened",
-    message: `Refresh if it is on a drive that was not connected, or choose another one.\n\n${message
+    message: `Reconnect the drive and retry, or open Settings to change the replay location.\n\n${message
       .replace(/^rocket: /, "")
       .replace(/; use --dir or ROCKET_REPLAY_DIR$/, "")}`,
     folder: true,
