@@ -105,15 +105,30 @@ const filtered = computed(() =>
   ).filter((row) => {
     if (favorites.value && !searched(row).favorite) return false;
     if (tag.value && !searched(row).tags.some((other) => sameTag(other, tag.value))) return false;
-    if (mode.value && row.details[1] !== mode.value) return false;
-    if (size.value && row.teamSize !== size.value) return false;
-    if (!result.value) return true;
-    const { outcome } = rowView(row);
-    if (result.value === "Win") return outcome === "win";
-    if (result.value === "Loss") return outcome === "loss";
-    return row.readable && outcome === null;
+    return inFilters(row);
   }),
 );
+/** For the filters that don't need stars, tags or notes. */
+function inFilters(row: Row): boolean {
+  if (mode.value && row.details[1] !== mode.value) return false;
+  if (size.value && row.teamSize !== size.value) return false;
+  if (!result.value) return true;
+  const { outcome } = rowView(row);
+  if (result.value === "Win") return outcome === "win";
+  if (result.value === "Loss") return outcome === "loss";
+  return row.readable && outcome === null;
+}
+// Replays that could be missing in the list, because their stars, tags and notes can't be
+// read. If that is so for all, there is another message.
+const uncertain = computed(() => {
+  if (!favorites.value && !tag.value && !query.value.trim()) return [];
+  if (edits.unlisted.value.state !== "ready") return [];
+  const unknown = rows.value.filter((row) =>
+    edits.mark(row.recording).state === "unavailable" && inFilters(row));
+  if (!unknown.length) return [];
+  const shown = new Set(filtered.value);
+  return unknown.filter((row) => !shown.has(row));
+});
 const records = computed(() =>
   teammateRecords(filtered.value, viewer.value, viewers.value, views.value),
 );
@@ -224,11 +239,15 @@ async function toggleStar(row: Row) {
   }
 }
 
+/** Saves a tag that is still in its input. */
+function leaveInput() {
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+}
+
 /** Saves the last changes. Returns false if the window has to stay open for them. */
 let closing = false;
 async function mayClose(): Promise<boolean> {
-  // A tag can still be in its input.
-  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  leaveInput();
   // The first attempt also waits for what is saved since then, and decides alone. Otherwise
   // one could close the window while the other one asks.
   if (closing) return false;
@@ -243,9 +262,20 @@ async function mayClose(): Promise<boolean> {
 /** Asks the user if something is not saved. */
 async function allSaved(): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let waiting = true;
+  async function saveAll() {
+    await edits.idle();
+    // Someone can type another tag during that.
+    while (waiting && document.activeElement?.matches("input, textarea")) {
+      leaveInput();
+      await edits.idle();
+    }
+    return true;
+  }
   // The app itself waits 5 seconds for a database that is in use.
   const late = new Promise<boolean>((resolve) => { timer = setTimeout(resolve, 7000, false); });
-  const done = await Promise.race([edits.idle().then(() => true), late]);
+  const done = await Promise.race([saveAll(), late]);
+  waiting = false;
   clearTimeout(timer);
   if (done && !edits.problems.value.length) return true;
   if (!unsaved.value?.open) unsaved.value?.showModal();
@@ -538,6 +568,11 @@ function followClick(event: MouseEvent) {
         <p>Stars and notes are not available. {{ edits.unlisted.value.error }}</p>
         <button tabindex="0" @click="edits.load()">Try again</button>
       </div>
+      <div v-if="uncertain.length" class="notice" role="alert">
+        <p>{{ uncertain.length === 1 ? "1 replay" : `${uncertain.length} replays` }} could be missing here, because
+          the stars, tags and notes can't be read. {{ edits.mark(uncertain[0]!.recording).error }}</p>
+        <button tabindex="0" @click="edits.load()">Try again</button>
+      </div>
       <ul v-if="found.length" ref="list" :class="{ cards, table: !cards && !playing }"
         role="list" @keydown="moveFocus">
         <li v-if="!cards && !playing" class="fields headings" aria-hidden="true">
@@ -627,7 +662,7 @@ function followClick(event: MouseEvent) {
         <p v-else-if="!viewer && (result === 'Win' || result === 'Loss')">
           Choose a player under Viewing as to filter by wins or losses.
         </p>
-        <p v-else>No replay matches this search and filters.</p>
+        <p v-else>No {{ uncertain.length ? "other " : "" }}replay matches this search and filters.</p>
         <button tabindex="0" @click="clear">Clear all</button>
       </div>
       <footer>

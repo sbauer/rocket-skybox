@@ -468,6 +468,35 @@ test("closes only after the last changes are saved", async () => {
   expect(calls).toEqual(["edit_recording", "edit_recording", "plugin:window|destroy"]);
 });
 
+test("a tag that is typed while the window waits to close is saved too", async () => {
+  const calls: unknown[] = [];
+  const saves: (() => void)[] = [];
+  mockIPC((command, payload) => {
+    if (command === "list_replays") return { directory: "/d", replays: [{ ...listed, recording: "r:1" }] };
+    if (command === "list_edits") return { edits: {}, moved: {} };
+    if (command === "plugin:app|version") return "1.2.3";
+    if (command !== "edit_recording") return void calls.push(command);
+    calls.push((payload as { change: unknown }).change);
+    return new Promise((resolve) => {
+      saves.push(() => resolve({ favorite: true, note: "", name: "", tags: [], revision: 1 }));
+    });
+  }, { shouldMockEvents: true });
+  const wrapper = mount(App, { attachTo: document.body });
+  await flushPromises();
+  await wrapper.get(".replay").trigger("click");
+  await wrapper.get("li .star").trigger("click");
+  await emit("tauri://close-requested");
+  const input = wrapper.get<HTMLInputElement>(".edits input[list]");
+  input.element.focus();
+  await input.setValue("clutch");
+  saves[0]!();
+  await flushPromises();
+  expect(calls).toEqual([{ favorite: true }, { addTag: "clutch" }]);
+  saves[1]!();
+  await flushPromises();
+  expect(calls.at(-1)).toBe("plugin:window|destroy");
+});
+
 test("closing twice while a change is saved asks or closes only once", async () => {
   vi.useFakeTimers();
   try {

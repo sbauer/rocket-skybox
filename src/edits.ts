@@ -40,8 +40,15 @@ export interface Mark extends Pick<EditView, "state" | "favorite" | "name" | "ta
 /** A change that is not saved yet. */
 interface Pending {
   change: Edit;
+  /**
+   * For a note or name, the saved text that the user started from. A list or another change
+   * can bring a newer one, which this text must not replace without asking.
+   */
+  before: string | undefined;
   /** Why it failed. Then it waits for the user. */
   error: string | null;
+  /** Whether it failed because another text was saved. Only `retry` replaces that one. */
+  replaced?: boolean;
 }
 
 interface Entry {
@@ -49,7 +56,7 @@ interface Entry {
   confirmed: SavedEdits;
   /** By what they change, so that only the last text is saved. */
   pending: Map<string, Pending>;
-  current: Edit | null;
+  current: Pending | null;
   running: Promise<void> | null;
   savedNow: boolean;
   /** Why the app could not say what is saved. */
@@ -86,7 +93,7 @@ export function useEdits() {
     views.set(key, view);
     const { state, favorite, name, tags, error } = view;
     const star = entry.pending.get("favorite");
-    const saving = star?.error === null || (entry.current !== null && "favorite" in entry.current);
+    const saving = star?.error === null || (entry.current !== null && "favorite" in entry.current.change);
     const next = { state, favorite, name, tags, error, saving };
     if (JSON.stringify(next) !== JSON.stringify(marks.get(key))) marks.set(key, next);
   }
@@ -173,9 +180,18 @@ export function useEdits() {
     if (key === null || view(key).state !== "ready") return;
     const entry = entries.get(key) ?? add(key);
     const slot = slotOf(change);
+    const last = entry.pending.get(slot);
+    if (last?.replaced) {
+      entry.pending.set(slot, { ...last, change });
+      publish(key, entry);
+      return;
+    }
+    const current = entry.current && slotOf(entry.current.change) === slot ? entry.current : null;
+    // It continues the text that is not saved yet, if there is one.
+    const { before } = last ?? current ?? { before: textOf(entry.confirmed, change) };
     // To the end, so that changes are saved in the order in which they were made.
     entry.pending.delete(slot);
-    entry.pending.set(slot, { change, error: null });
+    entry.pending.set(slot, { change, before, error: null });
     save(key, entry);
   }
 
@@ -193,23 +209,27 @@ export function useEdits() {
         entry.running = null;
         return;
       }
-      const [slot, { change }] = next;
+      const [slot, current] = next;
+      const { change, before } = current;
       entry.pending.delete(slot);
-      entry.current = change;
+      entry.current = current;
       publish(key, entry);
       try {
-        const { note, name } = entry.confirmed;
-        const before = "note" in change ? note : "name" in change ? name : undefined;
         entry.confirmed = await editRecording(key, change, before);
+        const newest = entry.pending.get(slot);
+        if (newest) newest.before = textOf(entry.confirmed, change);
         entry.unavailable = "";
         entry.savedNow = true;
         newer.add(key);
       } catch (error) {
+        const replaced = (error as RecordingError | null)?.kind === "replaced";
         // A newer change of the same thing is tried instead.
-        if (!entry.pending.has(slot)) entry.pending.set(slot, { change, error: explain(error) });
+        if (!entry.pending.has(slot)) {
+          entry.pending.set(slot, { change, before, error: explain(error), replaced });
+        }
         // Reads the other text, so that trying again or discarding is about that one. This
         // waits for the end of `run`.
-        if ((error as RecordingError | null)?.kind === "replaced") void load();
+        if (replaced) void load();
       }
       entry.current = null;
       publish(key, entry);
@@ -226,7 +246,11 @@ export function useEdits() {
   /** Tries again what failed, for one recording or for all. */
   function retry(only?: string | null) {
     for (const [key, entry] of failed(only)) {
-      for (const [slot, { change }] of entry.pending) entry.pending.set(slot, { change, error: null });
+      for (const [slot, { change, before, replaced }] of entry.pending) {
+        // The message said that this replaces the other text.
+        const from = replaced ? textOf(entry.confirmed, change) : before;
+        entry.pending.set(slot, { change, before: from, error: null });
+      }
       save(key, entry);
     }
   }
@@ -267,7 +291,7 @@ function show(entry: Entry): EditView {
   const { favorite, name, note, tags } = confirmed;
   const view = { favorite, name, note, tags: [...tags] };
   const waiting = [...pending.values()];
-  if (current) apply(view, current);
+  if (current) apply(view, current.change);
   for (const { change, error } of waiting) {
     // A text is the user's work, so it stays. A star or tag shows what is really saved.
     if (error === null || "note" in change || "name" in change) apply(view, change);
@@ -287,6 +311,11 @@ function apply(view: Pick<EditView, "favorite" | "name" | "note" | "tags">, chan
       if (at >= 0) view.tags.splice(at, 1);
     } else if (at < 0) view.tags.push(tag);
   }
+}
+
+/** What is saved in place of this note or name. */
+function textOf(saved: SavedEdits, change: Edit): string | undefined {
+  return "note" in change ? saved.note : "name" in change ? saved.name : undefined;
 }
 
 function slotOf(change: Edit): string {

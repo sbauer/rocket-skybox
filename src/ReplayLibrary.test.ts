@@ -1209,6 +1209,38 @@ test("does not show unknown edits as nothing", async () => {
   expect(wrapper.get(".edits").text()).toContain("can't recognize");
 });
 
+test("says which replays a filter can't judge", async () => {
+  let result: Record<string, unknown> = { "r:1": { error: "The file changed" } };
+  const { wrapper, list } = start({}, { list: () => result });
+  await list([known(1), known(2)]);
+  await flushPromises();
+  expect(wrapper.find(".notice").exists()).toBe(false);
+  await wrapper.get(".toolbar .star").trigger("click");
+  expect(wrapper.get(".notice").text()).toContain("1 replay could be missing here");
+  expect(wrapper.get(".notice").text()).toContain("The file changed");
+  expect(wrapper.get(".message").text()).toContain("No other replay matches");
+  // Also beside replays that match.
+  result = { ...result, "r:2": saved({ favorite: true }) };
+  await wrapper.get(".notice button").trigger("click");
+  await flushPromises();
+  expect(wrapper.findAll(".replay")).toHaveLength(1);
+  expect(wrapper.get(".notice").text()).toContain("1 replay could be missing here");
+  result = { "r:1": saved({ favorite: true }) };
+  await wrapper.get(".notice button").trigger("click");
+  await flushPromises();
+  expect(wrapper.find(".notice").exists()).toBe(false);
+  // A search looks at names, tags and notes too, but not in a replay that it found anyway.
+  result = { "r:1": { error: "The file changed" } };
+  await wrapper.get(".toolbar .star").trigger("click");
+  await wrapper.get(".refresh").trigger("click");
+  await list([known(1), known(2)]);
+  await flushPromises();
+  await wrapper.get(".search input").setValue("sovereign");
+  expect(wrapper.find(".notice").exists()).toBe(false);
+  await wrapper.get(".search input").setValue("beckwith");
+  expect(wrapper.get(".notice").text()).toContain("1 replay could be missing here");
+});
+
 test("keys work on the star and in the note", async () => {
   const { wrapper, list } = start({}, { edit: ({ change }) => saved(change as object) });
   await list([known(1), known(2)]);
