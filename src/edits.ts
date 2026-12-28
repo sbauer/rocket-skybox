@@ -145,7 +145,12 @@ export function useEdits() {
     const entry = entries.get(from);
     // While it is being saved, it stays. If that fails, the next list moves it.
     if (!entry || entry.running) return;
-    const target = entries.get(to) ?? add(to);
+    let target = entries.get(to);
+    if (!target) {
+      target = add(to);
+      // It is the same recording. If what is saved can't be read now, this is still known.
+      target.confirmed = entry.confirmed;
+    }
     // With copies of a file, both can have a draft. Then this one keeps its own.
     if ([...entry.pending.keys()].some((slot) => target.pending.has(slot))) return;
     for (const [slot, pending] of entry.pending) target.pending.set(slot, pending);

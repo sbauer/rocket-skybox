@@ -2,7 +2,7 @@ import type { Channel } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import App from "./App.vue";
 import type { LibraryReplay } from "./library";
 import { unknownMatch } from "../tests/library";
@@ -466,6 +466,42 @@ test("closes only after the last changes are saved", async () => {
   save();
   await flushPromises();
   expect(calls).toEqual(["edit_recording", "edit_recording", "plugin:window|destroy"]);
+});
+
+test("closing twice while a change is saved asks or closes only once", async () => {
+  vi.useFakeTimers();
+  try {
+    const calls: string[] = [];
+    let save = () => {};
+    mockIPC((command) => {
+      if (command === "list_replays") return { directory: "/d", replays: [{ ...listed, recording: "r:1" }] };
+      if (command === "list_edits") return { edits: {}, moved: {} };
+      if (command === "plugin:app|version") return "1.2.3";
+      calls.push(command);
+      if (command !== "edit_recording") return;
+      return new Promise((resolve) => {
+        save = () => resolve({ favorite: true, note: "", name: "", tags: [], revision: 1 });
+      });
+    }, { shouldMockEvents: true });
+    const wrapper = mount(App, { attachTo: document.body });
+    await vi.advanceTimersByTimeAsync(0);
+    await wrapper.get("li .star").trigger("click");
+    await emit("tauri://close-requested");
+    await vi.advanceTimersByTimeAsync(5000);
+    await emit("tauri://close-requested");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(wrapper.get<HTMLDialogElement>("[aria-labelledby=unsaved-title]").element.open).toBe(true);
+    // The second attempt doesn't close the window behind the question.
+    save();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(calls).toEqual(["edit_recording"]);
+    // Later ones work again.
+    await emit("tauri://close-requested");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toEqual(["edit_recording", "plugin:window|destroy"]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("closes at once without changes, and when the user gives them up", async () => {

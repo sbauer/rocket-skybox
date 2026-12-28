@@ -226,3 +226,19 @@ test("what is saved stays visible beside a failed text if it can't be read again
   edits.discard();
   expect(edits.view("r")).toMatchObject({ state: "unavailable", error: "locked" });
 });
+
+test("what is saved stays visible beside a failed text that has a new key", async () => {
+  let result: Record<string, unknown> = {
+    old: saved({ favorite: true, name: "Final", tags: ["a"], note: "saved" }),
+  };
+  const { edits, saves, moved } = start(() => result);
+  await edits.load();
+  edits.edit("old", { note: "draft" });
+  await saves[0]!.fail("locked");
+  result = { new: { error: "locked" } };
+  moved.old = "new";
+  await edits.load();
+  expect(edits.view("new")).toMatchObject({ favorite: true, name: "Final", tags: ["a"], note: "draft" });
+  edits.retry();
+  expect(saves[1]).toMatchObject({ recording: "new", before: "saved" });
+});

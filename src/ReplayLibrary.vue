@@ -225,9 +225,23 @@ async function toggleStar(row: Row) {
 }
 
 /** Saves the last changes. Returns false if the window has to stay open for them. */
+let closing = false;
 async function mayClose(): Promise<boolean> {
   // A tag can still be in its input.
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  // The first attempt also waits for what is saved since then, and decides alone. Otherwise
+  // one could close the window while the other one asks.
+  if (closing) return false;
+  closing = true;
+  try {
+    return await allSaved();
+  } finally {
+    closing = false;
+  }
+}
+
+/** Asks the user if something is not saved. */
+async function allSaved(): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   // The app itself waits 5 seconds for a database that is in use.
   const late = new Promise<boolean>((resolve) => { timer = setTimeout(resolve, 7000, false); });
