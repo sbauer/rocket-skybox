@@ -157,6 +157,7 @@ const found = computed(() => {
   const record = records.value.find(({ id }) => id === teammate.value);
   return record?.matches ?? [];
 });
+const TABLE_GROUP_SIZE = 32;
 const cards = computed(() => layout.value === "Sessions" && !playing);
 const tableMode = computed(() => !cards.value && !playing);
 const visible = computed(() => {
@@ -166,13 +167,19 @@ const visible = computed(() => {
   };
   if (layout.value === "Table") {
     if (!found.value.length) return [];
-    return [{
-      id: String(groups.value[0]?.[0]?.played ?? "unknown"),
-      label: "",
-      rows: sortRows(found.value, sort.value, sortContext),
-      total: found.value.length,
-      record: "",
-    }];
+    const sorted = sortRows(found.value, sort.value, sortContext);
+    const firstId = String(groups.value[0]?.[0]?.played ?? "unknown");
+    const chunks = [];
+    for (let i = 0; i < sorted.length; i += TABLE_GROUP_SIZE) {
+      chunks.push({
+        id: i === 0 ? firstId : `table-${i}`,
+        label: "",
+        rows: sorted.slice(i, i + TABLE_GROUP_SIZE),
+        total: found.value.length,
+        record: "",
+      });
+    }
+    return chunks;
   }
   const matches = new Set(found.value);
   const filtered = groups.value
@@ -720,7 +727,7 @@ function followClick(event: MouseEvent) {
               </small>
             </span>
           </li>
-          <li v-for="row in group.rows" :key="row.key" :class="{ single: group.rows.length === 1 }"
+          <li v-for="row in group.rows" :key="row.key" :class="{ single: cards && group.rows.length === 1 }"
             :role="tableMode ? 'row' : undefined">
             <div class="row-cell" :role="tableMode ? 'cell' : undefined"
               :aria-colspan="tableMode ? visibleColumns : undefined">
