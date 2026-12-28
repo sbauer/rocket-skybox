@@ -9,6 +9,7 @@ import {
   SAVER_VIEWER,
   saveViewer,
   sessionSummary,
+  teammateRecords,
   type MatchPerspective,
   type ResultFilter,
 } from "./perspective";
@@ -37,12 +38,17 @@ const result = ref<ResultFilter>("");
 const initialViewer = loadViewer();
 const viewer = ref(initialViewer.id);
 const viewerLabel = ref(initialViewer.label);
+const teammate = ref("");
+const recordsOpen = ref(false);
 const layout = ref("Sessions");
 const oldest = ref(false);
 const selected = ref<string | null>(null);
 const focused = ref<string | null>(null);
 const settings = useTemplateRef("settings");
 const filters = useTemplateRef("filters");
+const recordsDialog = useTemplateRef("recordsDialog");
+const recordsButton = useTemplateRef("recordsButton");
+const teammateChip = useTemplateRef("teammateChip");
 const settingsButton = useTemplateRef("settingsButton");
 const input = useTemplateRef("input");
 const list = useTemplateRef("list");
@@ -63,7 +69,7 @@ const views = computed(() => {
 const modes = computed(() => new Set(rows.value.map((row) => row.details[1]).filter(Boolean)));
 const sizes = computed(() => new Set(rows.value.map((row) => row.teamSize).filter(Boolean)));
 const active = computed(() => [mode.value, size.value, result.value].filter(Boolean));
-const found = computed(() =>
+const filtered = computed(() =>
   search(
     rows.value,
     query.value,
@@ -79,6 +85,17 @@ const found = computed(() =>
     return row.readable && outcome === null;
   }),
 );
+const records = computed(() =>
+  teammateRecords(filtered.value, viewer.value, viewers.value, views.value),
+);
+const teammateLabel = computed(() =>
+  viewers.value.find((player) => player.id === teammate.value)?.label ?? "Player not in folder",
+);
+const found = computed(() => {
+  if (!teammate.value) return filtered.value;
+  const record = records.value.find(({ id }) => id === teammate.value);
+  return record?.matches ?? [];
+});
 const cards = computed(() => layout.value === "Sessions" && !playing);
 const visible = computed(() => {
   const matches = new Set(found.value);
@@ -118,6 +135,7 @@ function matchSummary(row: Row): string[] {
   ].filter(Boolean);
 }
 
+watch(viewer, () => { teammate.value = ""; });
 watch([viewer, viewers], () => {
   const currentOption = viewers.value.find((player) => player.id === viewer.value);
   if (currentOption) viewerLabel.value = currentOption.label;
@@ -143,8 +161,16 @@ function sessionLabel(group: Row[]) {
 }
 
 function clear() {
-  query.value = mode.value = size.value = "";
+  query.value = mode.value = size.value = teammate.value = "";
   result.value = "";
+}
+
+async function showRecord(id: string) {
+  teammate.value = id;
+  if (id && !details.value) selected.value = null;
+  recordsDialog.value?.close();
+  await nextTick();
+  (id ? teammateChip.value : recordsButton.value ?? input.value)?.focus();
 }
 
 const tabStop = computed(() => {
@@ -169,6 +195,7 @@ function restoreFocus() {
 function closeDialogs() {
   settings.value?.close();
   filters.value?.close();
+  recordsDialog.value?.close();
 }
 defineExpose({ restoreFocus, closeDialogs });
 
@@ -219,14 +246,14 @@ function moveFocus(event: KeyboardEvent) {
 
 function shortcut(event: KeyboardEvent) {
   if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || hidden ||
-      settings.value?.open || filters.value?.open || event.target === input.value) return;
+      settings.value?.open || filters.value?.open || recordsDialog.value?.open || event.target === input.value) return;
   event.preventDefault();
   input.value?.focus();
 }
 onMounted(() => addEventListener("keydown", shortcut));
 onUnmounted(() => removeEventListener("keydown", shortcut));
 
-watch([query, mode, size, result, oldest, layout], () => {
+watch([query, mode, size, result, teammate, oldest, layout], () => {
   if (list.value) list.value.scrollTop = 0;
 }, { flush: "post" });
 
@@ -381,10 +408,26 @@ function followClick(event: MouseEvent) {
             <option v-for="player in viewers" :key="player.id" :value="player.id">{{ player.label }}</option>
           </select>
         </label>
-        <span v-if="!viewer" id="viewer-hint" class="hint">Choose a player to see your results.</span>
+        <span v-if="!viewer" id="viewer-hint" class="hint">Choose a player to see results and teammate records.</span>
         <span v-else-if="viewer === SAVER_VIEWER" id="viewer-hint" class="hint">Showing the result for who saved each replay.</span>
+        <template v-else>
+          <button ref="recordsButton" tabindex="0" aria-haspopup="dialog"
+            @click="recordsOpen = true; recordsDialog?.showModal()">Teammate records</button>
+          <div v-if="!teammate" class="leaders" role="group" aria-label="Teammate records for these results">
+            <button v-for="record in records.slice(0, 3)" :key="record.id" tabindex="0"
+              :title="record.label" :aria-label="`Games with ${record.label}: ${record.wins} won, ${record.losses} lost`"
+              @click="showRecord(record.id)">
+              <bdi>{{ record.label }}</bdi>
+              <span class="win">{{ record.wins }}W</span><span class="loss">{{ record.losses }}L</span>
+            </button>
+          </div>
+        </template>
       </div>
-      <div v-if="active.length || query" class="chips">
+      <div v-if="active.length || query || teammate" class="chips">
+        <button v-if="teammate" ref="teammateChip" tabindex="0" :title="teammateLabel"
+          :aria-label="`Remove filter: decided games with ${teammateLabel}`" @click="showRecord('')">
+          With <bdi>{{ teammateLabel }}</bdi> · decided games <Icon name="close" />
+        </button>
         <button v-if="mode" tabindex="0" @click="mode = ''"><bdi>{{ mode }}</bdi><Icon name="close" /></button>
         <button v-if="size" tabindex="0" @click="size = ''">{{ size }}<Icon name="close" /></button>
         <button v-if="result" tabindex="0" @click="result = ''">Result: {{ result }}<Icon name="close" /></button>
@@ -530,6 +573,23 @@ function followClick(event: MouseEvent) {
         @click="changeFolder(resetReplayFolder)">Use automatic location</button>
       <button class="primary choose" tabindex="0" :aria-disabled="choosing"
         @click="changeFolder(chooseReplayFolder)">Choose folder...</button>
+    </div>
+  </dialog>
+  <dialog ref="recordsDialog" aria-labelledby="records-title" @close="recordsOpen = false">
+    <button class="close" tabindex="0" aria-label="Close teammate records" @click="recordsDialog?.close()">
+      <Icon name="close" />
+    </button>
+    <h2 id="records-title">Teammate records</h2>
+    <div v-if="recordsOpen" class="records">
+      <p>Viewing as <strong><bdi>{{ viewerLabel || missingViewer }}</bdi></strong> ·
+        {{ filtered.length }} {{ filtered.length === 1 ? "replay" : "replays" }} before teammate filtering</p>
+      <p>Choose a teammate to see only the wins and losses you shared.</p>
+      <button v-for="record in records" :key="record.id" tabindex="0" @click="showRecord(record.id)">
+        <bdi>{{ record.label }}</bdi>
+        <span class="win">{{ record.wins }} {{ record.wins === 1 ? "win" : "wins" }}</span>
+        <span class="loss">{{ record.losses }} {{ record.losses === 1 ? "loss" : "losses" }}</span>
+      </button>
+      <p v-if="!records.length">No teammate results for this player and these filters.</p>
     </div>
   </dialog>
   <dialog ref="filters" aria-labelledby="filters-title">
