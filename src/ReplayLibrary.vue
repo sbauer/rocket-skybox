@@ -282,8 +282,26 @@ async function allSaved(): Promise<boolean> {
   return false;
 }
 
+/** The first change that is not saved, and what its button does. */
+const failure = computed(() => {
+  const all = edits.problems.value;
+  const failed = all.find(({ error }) => error);
+  if (failed) return { text: failed.error, action: "Try again", run: () => edits.retry() };
+  const field = all[0]?.conflicts[0];
+  if (!field) return { text: "", action: "Try again", run: () => edits.retry() };
+  const { recording } = all[0]!;
+  const row = rows.value.find((row) => row.recording === recording);
+  // The name can have another writing direction, so it is isolated.
+  const title = row ? `\u2068${titleOf(row)}\u2069` : "a replay that is not in the list";
+  return {
+    text: `The saved ${field} of ${title} changed in the meantime.`,
+    action: `Replace saved ${field}`,
+    run: () => edits.replace(recording, field),
+  };
+});
+
 async function retryAndClose() {
-  edits.retry();
+  failure.value.run();
   unsaved.value?.close();
   if (await mayClose()) emit("close");
 }
@@ -560,8 +578,8 @@ function followClick(event: MouseEvent) {
       </div>
       <div v-if="edits.problems.value.length" class="notice" role="alert">
         <p>Changes to {{ edits.problems.value.length === 1 ? "1 replay" : `${edits.problems.value.length} replays` }}
-          are not saved. {{ edits.problems.value[0] }}</p>
-        <button tabindex="0" @click="edits.retry()">Try again</button>
+          are not saved. {{ failure.text }}</p>
+        <button tabindex="0" @click="failure.run()">{{ failure.action }}</button>
         <button tabindex="0" @click="edits.discard()">Discard</button>
       </div>
       <div v-else-if="rows.length && edits.unlisted.value.state === 'unavailable'" class="notice" role="alert">
@@ -755,13 +773,13 @@ function followClick(event: MouseEvent) {
   </dialog>
   <dialog ref="unsaved" aria-labelledby="unsaved-title">
     <h2 id="unsaved-title">Some changes are not saved</h2>
-    <p v-if="edits.problems.value.length" class="error">{{ edits.problems.value[0] }}</p>
+    <p v-if="edits.problems.value.length" class="error">{{ failure.text }}</p>
     <p v-else>Skybox is still saving your last changes.</p>
     <p>If you close Skybox now, these changes are lost.</p>
     <div class="buttons">
       <button tabindex="0" @click="unsaved?.close()">Keep open</button>
       <button tabindex="0" class="discard" @click="unsaved?.close(); emit('close')">Close anyway</button>
-      <button tabindex="0" class="primary" @click="retryAndClose">Try again</button>
+      <button tabindex="0" class="primary" @click="retryAndClose">{{ failure.action }}</button>
     </div>
   </dialog>
   <dialog ref="filters" aria-labelledby="filters-title">

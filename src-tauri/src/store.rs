@@ -105,10 +105,7 @@ impl fmt::Display for Error {
             Self::TooLong(limit) => write!(f, "This is too long. The limit is {limit} characters"),
             Self::TooManyTags => write!(f, "A replay can have up to {MAX_TAGS} tags"),
             Self::EmptyTag => write!(f, "A tag can't be empty"),
-            Self::Replaced => write!(
-                f,
-                "Another text was saved for this replay in the meantime. Try again to replace it"
-            ),
+            Self::Replaced => write!(f, "Another text was saved for this replay in the meantime"),
         }
     }
 }

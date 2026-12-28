@@ -83,6 +83,10 @@ onBeforeUnmount(addTag);
         Not saved: {{ view.error }}
         <button tabindex="0" @click="edits.retry(recording)">Try again</button>
       </p>
+      <p v-for="field in view.conflicts" :key="field" class="error" role="alert">
+        Not saved: the saved {{ field }} changed in the meantime.
+        <button tabindex="0" @click="edits.replace(recording, field)">Replace saved {{ field }}</button>
+      </p>
     </template>
   </section>
 </template>

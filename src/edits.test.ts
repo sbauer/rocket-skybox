@@ -71,7 +71,7 @@ test("a failed text stays, a failed star and tag go back, and all can be tried a
   expect(edits.view("r")).toMatchObject({
     note: "text", favorite: false, tags: ["old"], saving: false, saved: false, error: "full",
   });
-  expect(edits.problems.value).toEqual(["full"]);
+  expect(edits.problems.value).toMatchObject([{ error: "full" }]);
   edits.retry("another");
   expect(saves).toHaveLength(4);
   edits.retry();
@@ -185,7 +185,7 @@ test("a failed text follows a file that has a new key", async () => {
   expect(drafts).toEqual([[], ["old"]]);
   expect(edits.view("new")).toMatchObject({ note: "draft", tags: ["a"], favorite: true, error: "full" });
   expect(edits.view("old").note).toBe("");
-  expect(edits.problems.value).toEqual(["full"]);
+  expect(edits.problems.value).toMatchObject([{ error: "full" }]);
   // There is only one text to try, so a newer one can't be replaced by it.
   edits.edit("new", { note: "newer" });
   await saves[1]!.done(saved({ note: "newer" }));
@@ -202,8 +202,8 @@ test("asks before a text replaces another one that was not seen", async () => {
   result = { a: saved({ note: "other", revision: 5 }) };
   await saves[0]!.fail("Another text was saved", "replaced");
   await flushPromises();
-  expect(edits.view("a")).toMatchObject({ note: "mine", error: "Another text was saved" });
-  edits.retry();
+  expect(edits.view("a")).toMatchObject({ note: "mine", error: "", conflicts: ["note"] });
+  edits.replace("a", "note");
   expect(saves[1]).toMatchObject({ change: { note: "mine" }, before: "other" });
   await saves[1]!.fail("full");
   edits.discard();
@@ -261,11 +261,34 @@ test("a failed text is not saved over a newer one from a new list without asking
   // Now the user knows, but only trying again means to replace it.
   edits.edit("a", { note: "mine 3" });
   expect(saves).toHaveLength(3);
-  expect(edits.view("a")).toMatchObject({ note: "mine 3", saving: false, error: "Another text was saved" });
+  expect(edits.view("a")).toMatchObject({ note: "mine 3", saving: false, error: "", conflicts: ["note"] });
   edits.retry();
+  expect(saves).toHaveLength(3);
+  edits.replace("a", "note");
   expect(saves[3]).toMatchObject({ change: { note: "mine 3" }, before: "later copy" });
   await saves[3]!.done(saved({ note: "mine 3" }));
-  expect(edits.view("a")).toMatchObject({ note: "mine 3", saved: true, error: "" });
+  expect(edits.view("a")).toMatchObject({ note: "mine 3", saved: true, error: "", conflicts: [] });
+});
+
+test("trying again after another error doesn't replace a text that changed", async () => {
+  let result = { a: saved({ note: "one" }) };
+  const { edits, saves } = start(() => result);
+  await edits.load();
+  edits.edit("a", { favorite: true });
+  await saves[0]!.fail("Database locked");
+  result = { a: saved({ note: "newer note", revision: 5 }) };
+  edits.edit("a", { note: "one!" });
+  await saves[1]!.fail("Another text was saved", "replaced");
+  expect(edits.view("a")).toMatchObject({ error: "Database locked", conflicts: ["note"] });
+  edits.retry();
+  await saves[2]!.done(saved({ favorite: true, note: "newer note", revision: 6 }));
+  expect(saves.map(({ change }) => change)).toEqual([{ favorite: true }, { note: "one!" }, { favorite: true }]);
+  expect(edits.problems.value).toEqual([{ recording: "a", error: "", conflicts: ["note"] }]);
+  expect(edits.view("a")).toMatchObject({ favorite: true, note: "one!", saved: false });
+  edits.replace("a", "name");
+  expect(saves).toHaveLength(3);
+  edits.replace("a", "note");
+  expect(saves[3]).toMatchObject({ change: { note: "one!" }, before: "newer note" });
 });
 
 test("a text that waits for another change doesn't replace a newer one from its answer", async () => {

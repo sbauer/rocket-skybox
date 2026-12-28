@@ -1209,6 +1209,50 @@ test("does not show unknown edits as nothing", async () => {
   expect(wrapper.get(".edits").text()).toContain("can't recognize");
 });
 
+test("only a button that names the text replaces one that changed", async () => {
+  const calls: Edit[] = [];
+  let error: unknown = { kind: "other", message: "Database locked" };
+  let state = saved({ name: HOSTILE, note: "one" });
+  const { wrapper, list } = start({}, {
+    list: () => ({ "r:1": state }),
+    edit: ({ change }) => {
+      calls.push(change);
+      if (error) throw error;
+      return (state = { ...state, ...change });
+    },
+  });
+  await list([known(1), known(2)]);
+  await flushPromises();
+  await wrapper.get("li .star").trigger("click");
+  await flushPromises();
+  state = { ...state, note: "newer note" };
+  error = { kind: "replaced", message: "changed" };
+  await wrapper.get(".replay").trigger("click");
+  await wrapper.get("textarea").setValue("one!");
+  await flushPromises();
+  expect(wrapper.get(".notice").text()).toContain("Database locked");
+  expect(wrapper.findAll(".edits .error").map((item) => item.text())).toEqual([
+    expect.stringContaining("Database locked"), expect.stringContaining("the saved note changed"),
+  ]);
+  error = null;
+  await wrapper.get(".notice button").trigger("click");
+  await flushPromises();
+  expect(calls).toEqual([{ favorite: true }, { note: "one!" }, { favorite: true }]);
+  // The dialog before closing has the same text and button.
+  await (wrapper.vm as unknown as { mayClose: () => Promise<boolean> }).mayClose();
+  await flushPromises();
+  for (const place of [".notice", "[aria-labelledby=unsaved-title]"]) {
+    expect(wrapper.get(place).text()).toContain(`The saved note of \u2068${HOSTILE}\u2069 changed`);
+    expect(wrapper.get(place).text()).toContain("Replace saved note");
+    expect(wrapper.get(place).text()).not.toContain("Try again");
+  }
+  await wrapper.get("[aria-labelledby=unsaved-title] .primary").trigger("click");
+  await flushPromises();
+  expect(state).toMatchObject({ favorite: true, note: "one!" });
+  expect(wrapper.emitted("close")).toHaveLength(1);
+  expect(wrapper.find(".notice").exists()).toBe(false);
+});
+
 test("says which replays a filter can't judge", async () => {
   let result: Record<string, unknown> = { "r:1": { error: "The file changed" } };
   const { wrapper, list } = start({}, { list: () => result });

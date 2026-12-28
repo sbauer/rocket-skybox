@@ -26,13 +26,22 @@ export interface EditView {
   saved: boolean;
   /** Why it is unavailable, or why a change was not saved. */
   error: string;
+  /** Texts that are not saved because the saved one changed. Only `replace` saves them. */
+  conflicts: TextField[];
+}
+
+export type TextField = "name" | "note";
+
+/** What could not be saved for a recording. */
+export interface Unsaved extends Pick<EditView, "error" | "conflicts"> {
+  recording: string;
 }
 
 /**
  * What a row of the list shows. It stays the same object while only the note changes, so
  * that typing doesn't draw thousands of rows again.
  */
-export interface Mark extends Pick<EditView, "state" | "favorite" | "name" | "tags" | "error"> {
+export interface Mark extends Pick<EditView, "state" | "favorite" | "name" | "tags" | "error" | "conflicts"> {
   /** Whether the star is being saved. */
   saving: boolean;
 }
@@ -47,7 +56,7 @@ interface Pending {
   before: string | undefined;
   /** Why it failed. Then it waits for the user. */
   error: string | null;
-  /** Whether it failed because another text was saved. Only `retry` replaces that one. */
+  /** Whether it failed because another text was saved. Only `replace` does that. */
   replaced?: boolean;
 }
 
@@ -66,6 +75,7 @@ interface Entry {
 const NOTHING: SavedEdits = { favorite: false, note: "", name: "", tags: [], revision: 0 };
 const EMPTY: EditView = {
   state: "ready", favorite: false, name: "", note: "", tags: [], saving: false, saved: false, error: "",
+  conflicts: [],
 };
 const NONE: EditView = { ...EMPTY, state: "none" };
 const LOADING: EditView = { ...EMPTY, state: "loading" };
@@ -91,10 +101,10 @@ export function useEdits() {
   function publish(key: string, entry: Entry) {
     const view = show(entry);
     views.set(key, view);
-    const { state, favorite, name, tags, error } = view;
+    const { state, favorite, name, tags, error, conflicts } = view;
     const star = entry.pending.get("favorite");
     const saving = star?.error === null || (entry.current !== null && "favorite" in entry.current.change);
-    const next = { state, favorite, name, tags, error, saving };
+    const next = { state, favorite, name, tags, error, conflicts, saving };
     if (JSON.stringify(next) !== JSON.stringify(marks.get(key))) marks.set(key, next);
   }
 
@@ -227,7 +237,7 @@ export function useEdits() {
         if (!entry.pending.has(slot)) {
           entry.pending.set(slot, { change, before, error: explain(error), replaced });
         }
-        // Reads the other text, so that trying again or discarding is about that one. This
+        // Reads the other text, so that replacing or discarding is about that one. This
         // waits for the end of `run`.
         if (replaced) void load();
       }
@@ -236,30 +246,35 @@ export function useEdits() {
     }
   }
 
-  function failed(only?: string | null) {
-    return [...entries].filter(
-      ([key, { pending }]) =>
-        (only === undefined || key === only) && [...pending.values()].some(({ error }) => error !== null),
-    );
+  /**
+   * Tries again what failed, for one recording or for all. It never replaces a text that
+   * changed, because the user may only know about another error.
+   */
+  function retry(only?: string | null) {
+    for (const [key, entry] of entries) {
+      if (only !== undefined && key !== only) continue;
+      const failed = [...entry.pending].filter(([, { error, replaced }]) => error !== null && !replaced);
+      for (const [slot, { change, before }] of failed) entry.pending.set(slot, { change, before, error: null });
+      if (failed.length) save(key, entry);
+    }
   }
 
-  /** Tries again what failed, for one recording or for all. */
-  function retry(only?: string | null) {
-    for (const [key, entry] of failed(only)) {
-      for (const [slot, { change, before, replaced }] of entry.pending) {
-        // The message said that this replaces the other text.
-        const from = replaced ? textOf(entry.confirmed, change) : before;
-        entry.pending.set(slot, { change, before: from, error: null });
-      }
-      save(key, entry);
-    }
+  /** Saves the user's text over the other one, after the user agreed to that. */
+  function replace(key: string | null, field: TextField) {
+    const entry = key === null ? undefined : entries.get(key);
+    const pending = entry?.pending.get(field);
+    if (key === null || !entry || !pending?.replaced) return;
+    const { change } = pending;
+    entry.pending.set(field, { change, before: textOf(entry.confirmed, change), error: null });
+    save(key, entry);
   }
 
   /** Gives up what failed. What was saved before stays. */
   function discard() {
-    for (const [key, entry] of failed()) {
-      for (const [slot, { error }] of entry.pending) if (error !== null) entry.pending.delete(slot);
-      publish(key, entry);
+    for (const [key, entry] of entries) {
+      const failed = [...entry.pending].filter(([, { error }]) => error !== null);
+      for (const [slot] of failed) entry.pending.delete(slot);
+      if (failed.length) publish(key, entry);
     }
   }
 
@@ -273,18 +288,20 @@ export function useEdits() {
   }
 
   /** What could not be saved, also for replays that are not in the list anymore. */
-  const problems = computed(() =>
-    [...marks.values()].filter(({ state, error }) => state === "ready" && error).map(({ error }) => error),
+  const problems = computed((): Unsaved[] =>
+    [...marks].filter(([, { state, error, conflicts }]) => state === "ready" && (error || conflicts.length))
+      .map(([recording, { error, conflicts }]) => ({ recording, error, conflicts })),
   );
 
-  return { view, mark, load, edit, retry, discard, idle, problems, unlisted: others };
+  return { view, mark, load, edit, retry, replace, discard, idle, problems, unlisted: others };
 }
 
 export type Edits = ReturnType<typeof useEdits>;
 
 function show(entry: Entry): EditView {
   const { confirmed, pending, current, savedNow, unavailable } = entry;
-  const failure = [...pending.values()].find(({ error }) => error !== null)?.error ?? "";
+  const failure = [...pending.values()].find(({ error, replaced }) => error !== null && !replaced)?.error ?? "";
+  const conflicts = (["name", "note"] as const).filter((field) => pending.get(field)?.replaced);
   if (unavailable && !pending.size && !current) {
     return { ...EMPTY, state: "unavailable", error: unavailable };
   }
@@ -297,7 +314,8 @@ function show(entry: Entry): EditView {
     if (error === null || "note" in change || "name" in change) apply(view, change);
   }
   const saving = current !== null || waiting.some(({ error }) => error === null);
-  return { ...view, state: "ready", saving, saved: savedNow && !saving && !failure, error: failure };
+  const saved = savedNow && !saving && !failure && !conflicts.length;
+  return { ...view, state: "ready", saving, saved, error: failure, conflicts };
 }
 
 function apply(view: Pick<EditView, "favorite" | "name" | "note" | "tags">, change: Edit) {
