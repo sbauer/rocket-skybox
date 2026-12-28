@@ -16,7 +16,18 @@ import {
   type ResultFilter,
 } from "./perspective";
 import { explain, type Problem } from "./problems";
-import { search, sessions, toRows, type Row } from "./replays";
+import {
+  DEFAULT_SORT_DIRECTION,
+  formatSortKey,
+  parseSortKey,
+  search,
+  sessions,
+  sortRows,
+  toRows,
+  type Row,
+  type SortColumn,
+  type SortKey,
+} from "./replays";
 
 const { current = null, busy, playing = false, hidden = false } = defineProps<{
   current?: string | null;
@@ -46,7 +57,8 @@ const favorites = ref(false);
 const tag = ref("");
 const edits = useEdits();
 const layout = ref("Sessions");
-const oldest = ref(false);
+const sortKey = ref<SortKey>("played:desc");
+const sort = computed(() => parseSortKey(sortKey.value));
 const selected = ref<string | null>(null);
 const focused = ref<string | null>(null);
 const settings = useTemplateRef("settings");
@@ -142,17 +154,40 @@ const found = computed(() => {
 });
 const cards = computed(() => layout.value === "Sessions" && !playing);
 const visible = computed(() => {
+  const sortContext = {
+    titleOf,
+    outcomeOf: (row: Row) => rowView(row).outcome,
+  };
+  if (layout.value === "Table") {
+    if (!found.value.length) return [];
+    return [{
+      id: String(groups.value[0]?.[0]?.played ?? "unknown"),
+      label: "",
+      rows: sortRows(found.value, sort.value, sortContext),
+      total: found.value.length,
+      record: "",
+    }];
+  }
   const matches = new Set(found.value);
   const filtered = groups.value
-    .map((full) => ({
-      rows: full.filter((row) => matches.has(row)),
-      total: full.length,
-      record: sessionSummary(full, viewer.value, views.value),
-    }))
-    .filter(({ rows }) => rows.length);
-  if (oldest.value) {
-    const undated = filtered.at(-1)?.rows[0]?.played === null ? filtered.pop() : undefined;
-    filtered.reverse().forEach(({ rows }) => rows.reverse());
+    .map((full) => {
+      const chronological = full.filter((row) => matches.has(row));
+      if (!chronological.length) return null;
+      return {
+        id: String(full[0]!.played ?? "unknown"),
+        label: sessionLabel(chronological),
+        rows: sort.value.column === "played" && sort.value.direction === "desc"
+          ? chronological
+          : sortRows(chronological, sort.value, sortContext),
+        total: full.length,
+        record: sessionSummary(full, viewer.value, views.value),
+        dated: chronological[0]!.played !== null,
+      };
+    })
+    .filter((group): group is NonNullable<typeof group> => group !== null);
+  if (sort.value.column === "played" && sort.value.direction === "asc") {
+    const undated = filtered.at(-1)?.dated === false ? filtered.pop() : undefined;
+    filtered.reverse();
     if (undated) filtered.push(undated);
   }
   return filtered;
@@ -196,12 +231,33 @@ const count = computed(() => {
   return found.value.length === all ? replays : `${found.value.length} of ${replays}`;
 });
 
-function sessionLabel(group: Row[]) {
-  const first = group[oldest.value ? 0 : group.length - 1]!;
-  const last = group[oldest.value ? group.length - 1 : 0]!;
+function sessionLabel(chronological: Row[]) {
+  const first = chronological.at(-1)!;
+  const last = chronological[0]!;
   if (first.played === null) return "Unknown date";
   if (first.day !== last.day) return `${first.details[0]} – ${last.details[0]}`;
   return `${first.day} · ${first.time}${first === last ? "" : ` – ${last.time}`}`;
+}
+
+function toggleSort(column: SortColumn) {
+  if (sort.value.column === column) {
+    sortKey.value = formatSortKey({
+      column,
+      direction: sort.value.direction === "asc" ? "desc" : "asc",
+    });
+  } else {
+    sortKey.value = formatSortKey({ column, direction: DEFAULT_SORT_DIRECTION[column] });
+  }
+}
+
+function ariaSort(column: SortColumn): "ascending" | "descending" | "none" {
+  if (sort.value.column !== column) return "none";
+  return sort.value.direction === "asc" ? "ascending" : "descending";
+}
+
+function sortIcon(column: SortColumn): "sort" | "sortAsc" | "sortDesc" {
+  if (sort.value.column !== column) return "sort";
+  return sort.value.direction === "asc" ? "sortAsc" : "sortDesc";
 }
 
 function clear() {
@@ -235,7 +291,7 @@ async function toggleStar(row: Row) {
   await nextTick();
   // With the favorites filter, the row can be gone now.
   if (document.activeElement === document.body) {
-    (list.value?.querySelector<HTMLButtonElement>('[tabindex="0"]') ?? input.value)?.focus();
+    (list.value?.querySelector<HTMLButtonElement>('.replay[tabindex="0"]') ?? input.value)?.focus();
   }
 }
 
@@ -312,10 +368,10 @@ const tabStop = computed(() => {
 });
 
 // Selection and focus only change the groups containing the old and new rows.
-function groupState(group: { rows: Row[]; total: number; record: string }) {
+function groupState(group: { id: string; label: string; rows: Row[]; total: number; record: string }) {
   const currentKey = marked.value;
   const tabKey = tabStop.value;
-  return [group, viewer.value, cards.value, playing, busy,
+  return [group, sortKey.value, viewer.value, cards.value, playing, busy,
     group.rows.find((row) => row.key === currentKey), group.rows.find((row) => row.key === tabKey),
     ...group.rows.map((row) => edits.mark(row.recording))];
 }
@@ -391,12 +447,12 @@ function shortcut(event: KeyboardEvent) {
 onMounted(() => addEventListener("keydown", shortcut));
 onUnmounted(() => removeEventListener("keydown", shortcut));
 
-watch([query, mode, size, result, teammate, favorites, tag, oldest, layout], () => {
+watch([query, mode, size, result, teammate, favorites, tag, sortKey, layout], () => {
   if (list.value) list.value.scrollTop = 0;
 }, { flush: "post" });
 
 watch(viewer, () => {
-  if (result.value && list.value) list.value.scrollTop = 0;
+  if ((result.value || sort.value.column === "result") && list.value) list.value.scrollTop = 0;
 }, { flush: "post" });
 
 let loads = 0;
@@ -416,7 +472,7 @@ async function load() {
     if (!rows.value.some((row) => row.key === selected.value)) selected.value = null;
     if (restore) void nextTick(() => {
       if (document.activeElement === document.body) {
-        list.value?.querySelector<HTMLButtonElement>('[tabindex="0"]')?.focus();
+        list.value?.querySelector<HTMLButtonElement>('.replay[tabindex="0"]')?.focus();
       }
     });
   } catch (error) {
@@ -533,8 +589,15 @@ function followClick(event: MouseEvent) {
           <button tabindex="0" class="filter" @click="filters?.showModal()">
             <Icon name="filter" /> Filters {{ active.length || "" }}
           </button>
-          <select v-model="oldest" aria-label="Sort by">
-            <option :value="false">Newest</option><option :value="true">Oldest</option>
+          <select v-model="sortKey" aria-label="Sort by">
+            <option value="played:desc">Newest</option>
+            <option value="played:asc">Oldest</option>
+            <option value="replay:asc">Replay A–Z</option>
+            <option value="replay:desc">Replay Z–A</option>
+            <option value="result:desc">Wins first</option>
+            <option value="result:asc">Losses first</option>
+            <option value="length:desc">Longest</option>
+            <option value="length:asc">Shortest</option>
           </select>
         </template>
         <button class="refresh" tabindex="0" :aria-disabled="loading" @click="refresh">Refresh</button>
@@ -593,13 +656,29 @@ function followClick(event: MouseEvent) {
       </div>
       <ul v-if="found.length" ref="list" :class="{ cards, table: !cards && !playing }"
         role="list" @keydown="moveFocus">
-        <li v-if="!cards && !playing" class="fields headings" aria-hidden="true">
-          <span>Played</span><span>Replay</span><span class="roster">Players</span>
-          <span>Result</span><span>Score</span><span class="duration">Length</span>
+        <li v-if="!cards && !playing" class="fields headings">
+          <button type="button" class="sort-heading" tabindex="0"
+            :aria-sort="ariaSort('played')" @click="toggleSort('played')">
+            <span>Played</span><Icon :name="sortIcon('played')" />
+          </button>
+          <button type="button" class="sort-heading" tabindex="0"
+            :aria-sort="ariaSort('replay')" @click="toggleSort('replay')">
+            <span>Replay</span><Icon :name="sortIcon('replay')" />
+          </button>
+          <span class="roster">Players</span>
+          <button type="button" class="sort-heading" tabindex="0"
+            :aria-sort="ariaSort('result')" @click="toggleSort('result')">
+            <span>Result</span><Icon :name="sortIcon('result')" />
+          </button>
+          <span>Score</span>
+          <button type="button" class="sort-heading duration" tabindex="0"
+            :aria-sort="ariaSort('length')" @click="toggleSort('length')">
+            <span>Length</span><Icon :name="sortIcon('length')" />
+          </button>
         </li>
-        <template v-for="group in visible" :key="group.rows[0]!.played ?? 'unknown'" v-memo="groupState(group)">
+        <template v-for="group in visible" :key="group.id" v-memo="groupState(group)">
           <li v-if="cards" class="session" role="presentation">
-            <h2>{{ sessionLabel(group.rows) }}</h2>
+            <h2>{{ group.label }}</h2>
             <span class="tally">
               <strong v-if="group.record" class="record">{{ group.record }}</strong>
               <small>

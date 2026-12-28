@@ -11,6 +11,9 @@ const paths = {
   close: "M6 6l12 12M18 6 6 18",
   panel: "M3 4h18v16H3zM10 4v16",
   folder: "M2 6V4h7l3 3h10v13H2V6z",
+  sort: "M8 9l4-4 4 4M8 15l4 4 4-4",
+  sortAsc: "M6 15l6-6 6 6",
+  sortDesc: "M6 9l6 6 6-6",
 };
 defineProps<{ name: keyof typeof paths; solid?: boolean }>();
 </script>

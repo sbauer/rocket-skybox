@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import type { LibraryReplay, ReadableReplay } from "./library";
-import { parseDate, search, sessions, toRow, toRows } from "./replays";
+import { parseDate, search, sessions, sortRows, toRow, toRows } from "./replays";
 import { unknownMatch } from "../tests/library";
 
 function replay(fields: Partial<ReadableReplay> = {}): LibraryReplay {
@@ -384,4 +384,121 @@ test("keys stay the same in another list, and are unique for replays with the sa
   const keys = toRows(before).map((row) => row.key);
   expect(new Set(keys).size).toBe(3);
   expect(toRows(after).map((row) => row.key).slice(1)).toEqual(keys);
+});
+
+test("sortRows sorts dates chronologically and keeps undated rows last in both directions", () => {
+  const jan = row({ path: "/d/jan.replay", date: "2026-01-20 10-00-00" });
+  const dec = row({ path: "/d/dec.replay", date: "2025-12-05 22-00-00" });
+  const feb = row({ path: "/d/feb.replay", date: "2026-02-01 08-00-00" });
+  const undated = row({ path: "/d/none.replay", date: null });
+  const broken = toRow({
+    ...replay(),
+    ...unknownMatch,
+    path: "/d/broken.replay",
+    file: "broken.replay",
+    status: "unreadable",
+    error: "damaged",
+    name: null,
+    date: null,
+    map: null,
+    match_type: null,
+    blue_score: null,
+    blue_score_derived: false,
+    orange_score: null,
+    orange_score_derived: false,
+  });
+  const input = [dec, undated, feb, broken, jan];
+  expect(sortRows(input, { column: "played", direction: "desc" }).map((r) => r.path)).toEqual([
+    "/d/feb.replay", "/d/jan.replay", "/d/dec.replay", "/d/none.replay", "/d/broken.replay",
+  ]);
+  expect(sortRows(input, { column: "played", direction: "asc" }).map((r) => r.path)).toEqual([
+    "/d/dec.replay", "/d/jan.replay", "/d/feb.replay", "/d/none.replay", "/d/broken.replay",
+  ]);
+});
+
+test("sortRows sorts durations numerically, keeps missing last, and breaks ties newest first", () => {
+  const fiveOld = row({ path: "/d/5-old.replay", date: "2026-12-10 10-00-00", length_seconds: 300 });
+  const fiveNew = row({ path: "/d/5-new.replay", date: "2026-12-20 10-00-00", length_seconds: 300 });
+  const nine59 = row({ path: "/d/959.replay", date: "2026-12-15 10-00-00", length_seconds: 599 });
+  const ten00 = row({ path: "/d/1000.replay", date: "2026-12-12 10-00-00", length_seconds: 600 });
+  const missing = row({ path: "/d/null.replay", date: "2026-12-25 10-00-00", length_seconds: null });
+  const input = [fiveOld, missing, nine59, fiveNew, ten00];
+  expect(sortRows(input, { column: "length", direction: "desc" }).map((r) => r.path)).toEqual([
+    "/d/1000.replay", "/d/959.replay", "/d/5-new.replay", "/d/5-old.replay", "/d/null.replay",
+  ]);
+  expect(sortRows(input, { column: "length", direction: "asc" }).map((r) => r.path)).toEqual([
+    "/d/5-new.replay", "/d/5-old.replay", "/d/959.replay", "/d/1000.replay", "/d/null.replay",
+  ]);
+});
+
+test("sortRows sorts replay titles naturally with custom names and keeps unreadable files last", () => {
+  const g10 = row({ path: "/d/g10.replay", date: "2026-12-10 10-00-00", map: "Stadium_P" });
+  const g2 = row({ path: "/d/g2.replay", date: "2026-12-11 10-00-00", map: "Park_P" });
+  const accented = row({ path: "/d/acc.replay", date: "2026-12-12 10-00-00", map: "street_p" });
+  const broken = toRow({
+    ...replay(),
+    ...unknownMatch,
+    path: "/d/aaa.replay",
+    file: "aaa.replay",
+    status: "unreadable",
+    error: "damaged",
+    name: null,
+    date: null,
+    map: null,
+    match_type: null,
+    blue_score: null,
+    blue_score_derived: false,
+    orange_score: null,
+    orange_score_derived: false,
+  });
+  const names = new Map<string, string>([
+    ["/d/g10.replay", "Game 10"],
+    ["/d/g2.replay", "game 2"],
+    ["/d/acc.replay", "Förbidden"],
+  ]);
+  const titleOf = (r: ReturnType<typeof row>) => names.get(r.path) ?? r.title;
+  const input = [broken, g10, accented, g2];
+  expect(sortRows(input, { column: "replay", direction: "asc" }, { titleOf }).map((r) => r.path)).toEqual([
+    "/d/acc.replay", "/d/g2.replay", "/d/g10.replay", "/d/aaa.replay",
+  ]);
+  expect(sortRows(input, { column: "replay", direction: "desc" }, { titleOf }).map((r) => r.path)).toEqual([
+    "/d/g10.replay", "/d/g2.replay", "/d/acc.replay", "/d/aaa.replay",
+  ]);
+});
+
+test("sortRows sorts results by outcome and keeps unknown and unreadable rows last", () => {
+  const winOld = row({ path: "/d/w-old.replay", date: "2026-12-10 10-00-00" });
+  const winNew = row({ path: "/d/w-new.replay", date: "2026-12-20 10-00-00" });
+  const loss = row({ path: "/d/loss.replay", date: "2026-12-18 10-00-00" });
+  const unknown = row({ path: "/d/unk.replay", date: "2026-12-22 10-00-00" });
+  const broken = toRow({
+    ...replay(),
+    ...unknownMatch,
+    path: "/d/broken.replay",
+    file: "broken.replay",
+    status: "unreadable",
+    error: "damaged",
+    name: null,
+    date: null,
+    map: null,
+    match_type: null,
+    blue_score: null,
+    blue_score_derived: false,
+    orange_score: null,
+    orange_score_derived: false,
+  });
+  const outcomes = new Map<string, "win" | "loss" | null>([
+    ["/d/w-old.replay", "win"],
+    ["/d/w-new.replay", "win"],
+    ["/d/loss.replay", "loss"],
+    ["/d/unk.replay", null],
+  ]);
+  const outcomeOf = (r: ReturnType<typeof row>) => outcomes.get(r.path) ?? null;
+  const input = [broken, unknown, winOld, loss, winNew];
+  expect(sortRows(input, { column: "result", direction: "desc" }, { outcomeOf }).map((r) => r.path)).toEqual([
+    "/d/w-new.replay", "/d/w-old.replay", "/d/loss.replay", "/d/unk.replay", "/d/broken.replay",
+  ]);
+  expect(sortRows(input, { column: "result", direction: "asc" }, { outcomeOf }).map((r) => r.path)).toEqual([
+    "/d/loss.replay", "/d/w-new.replay", "/d/w-old.replay", "/d/unk.replay", "/d/broken.replay",
+  ]);
 });

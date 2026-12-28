@@ -157,6 +157,46 @@ li { position: relative; min-width: 0 }
   letter-spacing: .065em;
   font-weight: 650;
 }
+.headings .sort-heading {
+  justify-content: flex-start;
+  gap: 4px;
+  min-height: 0;
+  height: 100%;
+  padding: 0 7px 0 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+.headings .sort-heading > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.headings .sort-heading:hover,
+.headings .sort-heading:focus-visible {
+  background: transparent;
+  color: var(--ink);
+}
+.headings .sort-heading[aria-sort="ascending"],
+.headings .sort-heading[aria-sort="descending"] {
+  color: var(--accent);
+}
+.headings .sort-heading svg {
+  width: 12px;
+  height: 12px;
+  opacity: .45;
+}
+.headings .sort-heading:hover svg,
+.headings .sort-heading:focus-visible svg,
+.headings .sort-heading[aria-sort="ascending"] svg,
+.headings .sort-heading[aria-sort="descending"] svg {
+  opacity: 1;
+}
 .table .fields { padding-right: 48px }
 .table button { scroll-margin-top: 36px }
 /* Opening details resizes every row. Skip offscreen contents, not the

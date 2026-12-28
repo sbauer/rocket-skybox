@@ -55,7 +55,39 @@ export interface Row {
   isoDay: string;
   teamSize: string;
   duration: string;
+  /** Estimated match length in seconds, or null when unknown/unreadable. */
+  lengthSeconds: number | null;
   playerNames: string[];
+}
+
+export type SortColumn = "played" | "replay" | "result" | "length";
+export type SortDirection = "asc" | "desc";
+export type SortKey = `${SortColumn}:${SortDirection}`;
+
+export interface SortOrder {
+  column: SortColumn;
+  direction: SortDirection;
+}
+
+export interface SortContext {
+  titleOf?: (row: Row) => string;
+  outcomeOf?: (row: Row) => "win" | "loss" | null;
+}
+
+export const DEFAULT_SORT_DIRECTION: Record<SortColumn, SortDirection> = {
+  played: "desc",
+  replay: "asc",
+  result: "desc",
+  length: "desc",
+};
+
+export function formatSortKey(order: SortOrder): SortKey {
+  return `${order.column}:${order.direction}`;
+}
+
+export function parseSortKey(key: SortKey): SortOrder {
+  const [column, direction] = key.split(":") as [SortColumn, SortDirection];
+  return { column, direction };
 }
 
 /** Far more than fits in a row. Replays can contain texts of any length. */
@@ -84,7 +116,7 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
     return {
       key, path, recording: null, file, title, details, players: [], rosterTruncated: false, teams: [], texts, ...others,
       played: null, day: "", time: "", winner: null, savedBy: null, savedByTeam: null,
-      forfeit: false, error: replay.error, teamSize: "", duration: "", playerNames: [],
+      forfeit: false, error: replay.error, teamSize: "", duration: "", lengthSeconds: null, playerNames: [],
     };
   }
   const map = known(replay.map);
@@ -104,7 +136,8 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
   const savedByTeam =
     replay.saved_by_team === 0 || replay.saved_by_team === 1 ? replay.saved_by_team : null;
   const teamSize = size !== null && size > 0 ? `${size}v${size}` : "";
-  const duration = seconds === null ? "" : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  const lengthSeconds = seconds !== null && Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+  const duration = lengthSeconds === null ? "" : `${Math.floor(lengthSeconds / 60)}:${String(lengthSeconds % 60).padStart(2, "0")}`;
   const finish = replay.forfeit ? "Forfeit" : "";
   const blueTeam: RowTeam = { label: "Blue", team: 0, names: [], players: [] };
   const orangeTeam: RowTeam = { label: "Orange", team: 1, names: [], players: [] };
@@ -144,7 +177,7 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
   const bot = players.some((p) => p.bot) ? "bot" : "";
   const others = [title, name, mode, finish, bot].map((text) => plain(text ?? ""));
   const searched = {
-    teamSize, duration, playerNames,
+    teamSize, duration, lengthSeconds, playerNames,
     texts: days.map((day) => [...others, plain(day)].join("\n")),
     clock: plain(clock),
     isoDay: time?.toISOString().slice(0, 10) ?? "",
@@ -169,6 +202,64 @@ export function sessions(rows: Row[]): Row[][] {
   const undated = rows.filter((row) => row.played === null);
   if (undated.length) groups.push(undated);
   return groups;
+}
+
+const titleCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+function compareNullableNumber(a: number | null, b: number | null, dir: 1 | -1): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return (a - b) * dir;
+}
+
+/**
+ * Sorts rows chronologically, numerically, alphabetically, or by viewer result.
+ * Missing values always appear last regardless of direction, and ties fall back to
+ * newest-first played time and then original order.
+ */
+export function sortRows(rows: readonly Row[], order: SortOrder, context: SortContext = {}): Row[] {
+  const dir: 1 | -1 = order.direction === "asc" ? 1 : -1;
+  const titleOf = context.titleOf ?? ((row: Row) => row.title);
+  const outcomeOf = context.outcomeOf ?? (() => null);
+
+  const keyed = rows.map((row, index) => ({
+    row,
+    index,
+    title: order.column === "replay" ? titleOf(row) : "",
+    outcome: order.column === "result" ? outcomeOf(row) : null,
+  }));
+
+  keyed.sort((a, b) => {
+    let primary = 0;
+    if (order.column === "played") {
+      primary = compareNullableNumber(a.row.played, b.row.played, dir);
+    } else if (order.column === "length") {
+      primary = compareNullableNumber(a.row.lengthSeconds, b.row.lengthSeconds, dir);
+    } else if (order.column === "replay") {
+      if (a.row.readable !== b.row.readable) {
+        primary = a.row.readable ? -1 : 1;
+      } else {
+        primary = titleCollator.compare(a.title, b.title) * dir;
+      }
+    } else if (order.column === "result") {
+      const aRank = a.outcome === "win" ? 1 : a.outcome === "loss" ? 0 : null;
+      const bRank = b.outcome === "win" ? 1 : b.outcome === "loss" ? 0 : null;
+      if (aRank !== null || bRank !== null) {
+        primary = compareNullableNumber(aRank, bRank, dir);
+      } else if (a.row.readable !== b.row.readable) {
+        primary = a.row.readable ? -1 : 1;
+      }
+    }
+    if (primary !== 0) return primary;
+    if (order.column !== "played") {
+      const byDate = compareNullableNumber(a.row.played, b.row.played, -1);
+      if (byDate !== 0) return byDate;
+    }
+    return a.index - b.index;
+  });
+
+  return keyed.map((item) => item.row);
 }
 
 /** Returns null for a text without anything to show. */
