@@ -45,6 +45,14 @@ const MIGRATIONS: &[&str] = &["
     ) STRICT, WITHOUT ROWID;
 "];
 
+/// The longest texts, counted like `maxlength` in the window. Without a limit, the match
+/// page could fill the disk, because Tauri can't tell it from the window on Linux.
+const MAX_NOTE: usize = 10_000;
+const MAX_NAME: usize = 200;
+const MAX_TAG: usize = 50;
+/// How many tags a recording can have.
+const MAX_TAGS: usize = 50;
+
 /// How long to wait for another running copy of the app.
 const BUSY: Duration = Duration::from_secs(5);
 
@@ -58,6 +66,10 @@ pub enum Error {
     ReadOnly,
     Folder(io::Error),
     Database(rusqlite::Error),
+    /// The text has more than this many characters.
+    TooLong(usize),
+    TooManyTags,
+    EmptyTag,
 }
 
 impl fmt::Display for Error {
@@ -88,6 +100,9 @@ impl fmt::Display for Error {
             Self::Database(error) => {
                 write!(f, "The stars and notes can't be read or saved: {error}")
             }
+            Self::TooLong(limit) => write!(f, "This is too long. The limit is {limit} characters"),
+            Self::TooManyTags => write!(f, "A replay can have up to {MAX_TAGS} tags"),
+            Self::EmptyTag => write!(f, "A tag can't be empty"),
         }
     }
 }
@@ -123,22 +138,20 @@ pub struct Annotations {
     pub favorite: bool,
     pub note: String,
     pub name: String,
-    /// Sorted, and each only once. Upper and lower case are different.
+    /// Sorted, and each only once, also if only upper and lower case are different.
     pub tags: Vec<String>,
     /// Every saved edit of the recording adds 1.
     pub revision: i64,
 }
 
 /// Changes one thing, so that it can't undo a change of another one.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "issue #37 lets the window edit")
-)]
 pub enum Edit<'a> {
     Favorite(bool),
     /// An empty text removes it. The same goes for `Name`.
     Note(&'a str),
     Name(&'a str),
+    /// If any recording has this tag with other upper and lower case, that one is used, so
+    /// that all recordings with it can be found together.
     AddTag(&'a str),
     RemoveTag(&'a str),
 }
@@ -205,14 +218,14 @@ impl Store {
     }
 
     /// Does all of `change` or, after an error, nothing. Returns when it is on the disk.
-    fn write<T>(
+    fn write<T, E: Into<Error>>(
         &self,
-        change: impl FnOnce(&Transaction) -> rusqlite::Result<T>,
+        change: impl FnOnce(&Transaction) -> Result<T, E>,
     ) -> Result<T, Error> {
         let mut db = self.db();
         // Takes the lock for writing at once. Later, SQLite may not wait for it.
         let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = change(&transaction)?;
+        let result = change(&transaction).map_err(Into::into)?;
         transaction.commit()?;
         Ok(result)
     }
@@ -247,15 +260,15 @@ impl Store {
         self.write(|db| find_or_link(db, identity, Some(other)))
     }
 
-    /// Edits the recording that `link` finds or, without one, adds it. Returns the new
-    /// revision once the edit is saved. After an error, nothing changed.
+    /// Edits the recording that `link` finds or, without one, adds it. Returns all that
+    /// the recording has once the edit is saved. After an error, nothing changed.
     pub fn edit(
         &self,
         identity: (&str, &str),
         other: Option<(&str, &str)>,
         edit: Edit,
-    ) -> Result<i64, Error> {
-        self.write(|db| {
+    ) -> Result<Annotations, Error> {
+        self.write(|db| -> Result<_, Error> {
             let id = match find_or_link(db, identity, other)? {
                 Some(Recording(id)) => id,
                 None => {
@@ -265,7 +278,8 @@ impl Store {
                     id
                 }
             };
-            apply(db, id, edit)
+            apply(db, id, edit)?;
+            Ok(annotations(db, id)?)
         })
     }
 
@@ -273,26 +287,33 @@ impl Store {
         let mut db = self.db();
         // So that the tags belong to the same revision.
         let db = db.transaction()?;
-        let found = db.query_row(
-            "SELECT favorite, note, name, revision FROM annotations WHERE recording = ?1",
-            [id],
-            |row| {
-                Ok(Annotations {
-                    favorite: row.get("favorite")?,
-                    note: row.get("note")?,
-                    name: row.get("name")?,
-                    tags: Vec::new(),
-                    revision: row.get("revision")?,
-                })
-            },
-        );
-        let mut annotations = found.optional()?.unwrap_or_default();
-        annotations.tags = db
-            .prepare("SELECT tag FROM recording_tags WHERE recording = ?1 ORDER BY tag")?
-            .query_map([id], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
-        Ok(annotations)
+        Ok(annotations(&db, id)?)
     }
+}
+
+fn annotations(db: &Connection, id: i64) -> rusqlite::Result<Annotations> {
+    let found = db.query_row(
+        "SELECT favorite, note, name, revision FROM annotations WHERE recording = ?1",
+        [id],
+        |row| {
+            Ok(Annotations {
+                favorite: row.get("favorite")?,
+                note: row.get("note")?,
+                name: row.get("name")?,
+                tags: Vec::new(),
+                revision: row.get("revision")?,
+            })
+        },
+    );
+    let mut annotations = found.optional()?.unwrap_or_default();
+    annotations.tags = db
+        .prepare("SELECT tag FROM recording_tags WHERE recording = ?1")?
+        .query_map([id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    annotations
+        .tags
+        .sort_by_cached_key(|tag| tag.to_lowercase());
+    Ok(annotations)
 }
 
 /// Skips a recording that has an identity of the kind `without`.
@@ -333,8 +354,7 @@ fn add_identity(db: &Connection, id: i64, (kind, value): (&str, &str)) -> rusqli
     Ok(())
 }
 
-/// Returns the new revision.
-fn apply(db: &Connection, id: i64, edit: Edit) -> rusqlite::Result<i64> {
+fn apply(db: &Connection, id: i64, edit: Edit) -> Result<(), Error> {
     db.execute(
         "INSERT INTO annotations (recording) VALUES (?1) ON CONFLICT DO NOTHING",
         [id],
@@ -343,31 +363,72 @@ fn apply(db: &Connection, id: i64, edit: Edit) -> rusqlite::Result<i64> {
         Edit::Favorite(favorite) => db.execute(
             "UPDATE annotations SET favorite = ?2 WHERE recording = ?1",
             params![id, favorite],
-        ),
+        )?,
         Edit::Note(note) => db.execute(
             "UPDATE annotations SET note = ?2 WHERE recording = ?1",
-            params![id, note],
-        ),
+            params![id, limited(note, MAX_NOTE)?],
+        )?,
         Edit::Name(name) => db.execute(
             "UPDATE annotations SET name = ?2 WHERE recording = ?1",
-            params![id, name],
-        ),
-        Edit::AddTag(tag) => db.execute(
-            "INSERT INTO recording_tags (recording, tag) VALUES (?1, ?2)
-             ON CONFLICT DO NOTHING",
-            params![id, tag],
-        ),
-        Edit::RemoveTag(tag) => db.execute(
-            "DELETE FROM recording_tags WHERE recording = ?1 AND tag = ?2",
-            params![id, tag],
-        ),
-    }?;
-    db.query_row(
-        "UPDATE annotations SET revision = revision + 1 WHERE recording = ?1
-         RETURNING revision",
+            params![id, limited(name, MAX_NAME)?],
+        )?,
+        Edit::AddTag(tag) => add_tag(db, id, tag)?,
+        Edit::RemoveTag(tag) => match same_tag(db, tag)? {
+            Some(tag) => db.execute(
+                "DELETE FROM recording_tags WHERE recording = ?1 AND tag = ?2",
+                params![id, tag],
+            )?,
+            None => 0,
+        },
+    };
+    db.execute(
+        "UPDATE annotations SET revision = revision + 1 WHERE recording = ?1",
         [id],
-        |row| row.get(0),
-    )
+    )?;
+    Ok(())
+}
+
+fn add_tag(db: &Connection, id: i64, tag: &str) -> Result<usize, Error> {
+    // Line breaks and extra spaces don't show.
+    let tag = tag.split_whitespace().collect::<Vec<_>>().join(" ");
+    if tag.is_empty() {
+        return Err(Error::EmptyTag);
+    }
+    let tag = match same_tag(db, &tag)? {
+        Some(tag) => tag,
+        None => limited(&tag, MAX_TAG)?.into(),
+    };
+    let added = db.execute(
+        "INSERT INTO recording_tags (recording, tag) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+        params![id, tag],
+    )?;
+    let count = "SELECT count(*) FROM recording_tags WHERE recording = ?1";
+    let count: i64 = db.query_row(count, [id], |row| row.get(0))?;
+    if added > 0 && count > MAX_TAGS as i64 {
+        return Err(Error::TooManyTags);
+    }
+    Ok(added)
+}
+
+/// Finds how a tag is written that any recording has. SQLite itself only knows upper and
+/// lower case for English letters.
+fn same_tag(db: &Connection, tag: &str) -> rusqlite::Result<Option<String>> {
+    let tag = tag.to_lowercase();
+    let mut all = db.prepare("SELECT DISTINCT tag FROM recording_tags")?;
+    for other in all.query_map([], |row| row.get::<_, String>(0))? {
+        let other = other?;
+        if other.to_lowercase() == tag {
+            return Ok(Some(other));
+        }
+    }
+    Ok(None)
+}
+
+fn limited(text: &str, limit: usize) -> Result<&str, Error> {
+    if text.encode_utf16().count() > limit {
+        return Err(Error::TooLong(limit));
+    }
+    Ok(text)
 }
 
 /// Returns the journal that the database has now. SQLite doesn't wait here while another
@@ -414,7 +475,8 @@ mod tests {
     }
 
     fn edit(store: &Store, value: &str, edit: Edit) -> Result<i64, Error> {
-        store.edit(("test", value), None, edit)
+        let saved = store.edit(("test", value), None, edit)?;
+        Ok(saved.revision)
     }
 
     fn saved(store: &Store, value: &str) -> Annotations {
@@ -522,7 +584,7 @@ mod tests {
             ] {
                 edit(&store, "b", change).unwrap();
             }
-            let _ = store.write(|db| {
+            let _ = store.write(|db| -> rusqlite::Result<()> {
                 db.execute("UPDATE annotations SET note = 'half', favorite = 0", [])?;
                 db.execute("DELETE FROM recording_tags", [])?;
                 println!("\nready");
@@ -625,7 +687,7 @@ mod tests {
     fn damaged_databases_are_left_alone() {
         let (folder, path) = start("store damaged");
         let store = Store::open(&path).unwrap();
-        edit(&store, "a", Edit::Note(&"x".repeat(20_000))).unwrap();
+        edit(&store, "a", Edit::Note(&"é".repeat(MAX_NOTE))).unwrap();
         drop(store);
         let good = fs::read(&path).unwrap();
         let mut broken = good.clone();
@@ -667,7 +729,7 @@ mod tests {
             set.unwrap();
         };
         limit(1);
-        assert!(edit(&store, "a", Edit::Note(&"x".repeat(100_000))).is_err());
+        assert!(edit(&store, "a", Edit::Note(&"é".repeat(MAX_NOTE))).is_err());
         unchanged();
         limit(1_000_000);
 
@@ -750,6 +812,79 @@ mod tests {
     }
 
     #[test]
+    fn tags_with_other_upper_and_lower_case_are_the_same() {
+        let (folder, path) = start("store tags");
+        let store = Store::open(&path).unwrap();
+        let change = |value, change| store.edit(("test", value), None, change).unwrap().tags;
+        assert_eq!(
+            change("a", Edit::AddTag("Émile's  Clutch\n")),
+            ["Émile's Clutch"]
+        );
+        assert_eq!(
+            change("a", Edit::AddTag("émile's clutch")),
+            ["Émile's Clutch"]
+        );
+        assert_eq!(
+            change("b", Edit::AddTag("ÉMILE'S CLUTCH")),
+            ["Émile's Clutch"]
+        );
+        assert_eq!(change("b", Edit::AddTag("a")), ["a", "Émile's Clutch"]);
+        assert_eq!(change("b", Edit::AddTag("B")), ["a", "B", "Émile's Clutch"]);
+        assert_eq!(change("a", Edit::RemoveTag("émile's Clutch")), [""; 0]);
+        assert_eq!(change("a", Edit::RemoveTag("unknown")), [""; 0]);
+        // Nobody uses it now, so it can be written in another way.
+        change("b", Edit::RemoveTag("Émile's Clutch"));
+        assert_eq!(
+            change("a", Edit::AddTag("émile's clutch")),
+            ["émile's clutch"]
+        );
+        drop(store);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn edits_have_limits() {
+        let (folder, path) = start("store limits");
+        let store = Store::open(&path).unwrap();
+        // The window counts this as 2 characters.
+        let text = |length: usize| "🚀".repeat(length / 2);
+        for (longest, limit) in [
+            (Edit::Note as fn(_) -> Edit<'static>, MAX_NOTE),
+            (Edit::Name, MAX_NAME),
+            (Edit::AddTag, MAX_TAG),
+        ] {
+            let (fits, long) = (text(limit).leak(), text(limit + 2).leak());
+            edit(&store, "a", longest(fits)).unwrap();
+            let before = saved(&store, "a");
+            let error = edit(&store, "a", longest(long)).unwrap_err();
+            assert!(
+                matches!(error, Error::TooLong(it) if it == limit),
+                "{error}"
+            );
+            assert_eq!(saved(&store, "a"), before);
+        }
+        for tag in ["", " \n\t"] {
+            let error = edit(&store, "a", Edit::AddTag(tag)).unwrap_err();
+            assert!(matches!(error, Error::EmptyTag), "{error}");
+        }
+        for n in 1..MAX_TAGS {
+            edit(&store, "a", Edit::AddTag(&n.to_string())).unwrap();
+        }
+        let before = saved(&store, "a");
+        assert_eq!(before.tags.len(), MAX_TAGS);
+        let error = edit(&store, "a", Edit::AddTag("one more")).unwrap_err();
+        assert!(matches!(error, Error::TooManyTags), "{error}");
+        assert_eq!(saved(&store, "a"), before);
+        // It has this one already.
+        edit(&store, "a", Edit::AddTag("1")).unwrap();
+        // A refused edit doesn't add a recording.
+        assert!(edit(&store, "b", Edit::Name(&text(MAX_NAME + 2))).is_err());
+        assert_eq!(store.find("test", "b").unwrap(), None);
+        drop(store);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn identities_stay_with_their_recording() {
         let (folder, path) = start("store link");
         let store = Store::open(&path).unwrap();
@@ -766,10 +901,8 @@ mod tests {
         assert_eq!(store.link(("id", "2"), ("test", "a")).unwrap(), None);
         assert_eq!(find("id", "2"), None);
         let new = Edit::Note("new");
-        assert_eq!(
-            store.edit(("id", "2"), Some(("test", "a")), new).unwrap(),
-            1
-        );
+        let edited = store.edit(("id", "2"), Some(("test", "a")), new);
+        assert_eq!(edited.unwrap().revision, 1);
         assert_ne!(find("id", "2"), a);
         assert_eq!(find("test", "a"), a);
         assert_eq!(find("test", "b"), b);

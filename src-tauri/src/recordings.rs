@@ -1,8 +1,8 @@
 //! Finds the recording that a listed replay belongs to, so that stars and notes stay with
 //! it when the file is renamed, moved or copied. Only reads replays.
 //!
-//! `src/recordings.ts` documents the command for the window. It can take long, for
-//! example on a network drive, but the list never waits for it.
+//! `src/recordings.ts` documents the commands for the window. They can take long, for
+//! example on a network drive, but the list never waits for them.
 
 #[cfg(unix)]
 use std::fs::Metadata;
@@ -16,7 +16,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use tauri::{Manager, Runtime, WebviewWindow, async_runtime::spawn_blocking};
 
 use crate::{
@@ -470,6 +470,47 @@ pub async fn list_edits<R: Runtime>(window: WebviewWindow<R>) -> Result<Edits, E
     .map_err(|error| Error::Failed(error.to_string()))?
 }
 
+/// An edit from the window.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Change {
+    Favorite(bool),
+    Note(String),
+    Name(String),
+    AddTag(String),
+    RemoveTag(String),
+}
+
+/// Saves one change, and returns all that the recording has now.
+///
+/// `recording` is a key from a list. A caller can't choose a file or an identity.
+#[tauri::command]
+pub async fn edit_recording<R: Runtime>(
+    window: WebviewWindow<R>,
+    recording: String,
+    change: Change,
+) -> Result<Annotations, Error> {
+    spawn_blocking(move || {
+        let path = database_file(&window)?;
+        let change = match &change {
+            Change::Favorite(on) => Edit::Favorite(*on),
+            Change::Note(text) => Edit::Note(text),
+            Change::Name(text) => Edit::Name(text),
+            Change::AddTag(tag) => Edit::AddTag(tag),
+            Change::RemoveTag(tag) => Edit::RemoveTag(tag),
+        };
+        edit(
+            &window.state::<Library>(),
+            &window.state::<Database>(),
+            &path,
+            &recording,
+            change,
+        )
+    })
+    .await
+    .map_err(|error| Error::Failed(error.to_string()))?
+}
+
 fn edits(library: &Library, database: &Database, path: &Path) -> Result<Edits, Error> {
     let mut edits = Edits::new();
     let (number, listed) = library.recordings();
@@ -534,20 +575,17 @@ fn known_fingerprint<'a>(store: &Store, replay: &'a Listed) -> Result<Option<&'a
     file.fingerprint().map(Some)
 }
 
-/// Saves an edit of the recording with this key, and returns its new revision.
+/// Saves an edit of the recording with this key, and returns all that it has now.
 ///
-/// The replay can also be from one of the lists before the current one. The first edit adds the recording.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "issue #37 lets the window edit")
-)]
+/// The replay can also be from one of the lists before the current one. The first edit
+/// adds the recording.
 pub fn edit(
     library: &Library,
     database: &Database,
     path: &Path,
     key: &str,
     edit: Edit,
-) -> Result<i64, Error> {
+) -> Result<Annotations, Error> {
     let copies = library.copies(key);
     let replay = copies.first().ok_or(Error::Unknown)?;
     let Some(id) = &replay.id else {
@@ -690,7 +728,8 @@ mod tests {
         }
 
         fn edit(&self, key: &str, change: Edit) -> Result<i64, Error> {
-            edit(&self.library, &self.database, &self.path, key, change)
+            let saved = edit(&self.library, &self.database, &self.path, key, change)?;
+            Ok(saved.revision)
         }
 
         /// Lists the replays again, and returns the notes by file name.

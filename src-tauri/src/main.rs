@@ -46,6 +46,7 @@ fn set_up<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             library::reset_replay_folder,
             library::open_listed_replay,
             recordings::list_edits,
+            recordings::edit_recording,
         ])
 }
 
@@ -76,12 +77,7 @@ mod tests {
         webview::InvokeRequest,
     };
 
-    use crate::{
-        library::Library,
-        recordings::{self, Database},
-        replay,
-        store::Edit,
-    };
+    use crate::{library::Library, replay};
 
     /// The app with its window. Its configuration folder is `folder`, if there is one.
     fn start(folder: Option<&str>) -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
@@ -239,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn window_can_read_saved_edits() {
+    fn window_can_edit_only_listed_recordings() {
         let folder = super::test_folder("window edits");
         let path = folder.to_str().unwrap();
         let (app, window) = start(Some(path));
@@ -260,14 +256,46 @@ mod tests {
         assert_eq!(edits(), json!({}));
         assert!(!folder.join("library.sqlite3").exists());
 
-        let database = folder.join("library.sqlite3");
-        for edit in [Edit::Favorite(true), Edit::Note("a\nb"), Edit::AddTag("x")] {
-            let (library, open) = (app.state::<Library>(), app.state::<Database>());
-            recordings::edit(&library, &open, &database, key, edit).unwrap();
+        let edit = |key: &str, change: Value| {
+            let args = json!({ "recording": key, "change": change });
+            call(&window, "edit_recording", args)
+        };
+        for change in [
+            json!({ "favorite": true }),
+            json!({ "note": "\"a\"\nb" }),
+            json!({ "name": "Final" }),
+            json!({ "addTag": "x" }),
+            json!({ "addTag": "y" }),
+            json!({ "removeTag": "x" }),
+        ] {
+            edit(key, change).unwrap();
         }
-        let saved = json!({
-            "favorite": true, "note": "a\nb", "name": "", "tags": ["x"], "revision": 3
+        let mut saved = json!({
+            "favorite": true, "note": "\"a\"\nb", "name": "Final", "tags": ["y"], "revision": 6
         });
+        assert_eq!(edits(), json!({ key: saved }));
+        // The result is all that is saved now.
+        saved["name"] = "".into();
+        saved["revision"] = 7.into();
+        assert_eq!(edit(key, json!({ "name": "" })).unwrap(), saved);
+
+        let refused = |key: &str, change, expected: &str| {
+            let error = edit(key, change).unwrap_err();
+            assert_eq!(error, json!({ "kind": "other", "message": expected }));
+        };
+        let file = folder.join("a.replay");
+        for key in [
+            file.to_str().unwrap(),
+            "0123456789ABCDEF0123456789ABCDEF",
+            "",
+        ] {
+            let expected = "This replay is not in the list";
+            refused(key, json!({ "favorite": true }), expected);
+        }
+        let expected = "This is too long. The limit is 200 characters";
+        refused(key, json!({ "name": "x".repeat(201) }), expected);
+        assert!(edit(key, json!({ "revision": 1 })).is_err());
+        assert!(edit(key, json!({ "note": "a", "name": "b" })).is_err());
         assert_eq!(edits(), json!({ key: saved }));
         drop((window, app));
         // Windows can't delete the database while the app has it.
