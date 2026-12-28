@@ -2,14 +2,15 @@
 import { computed, nextTick, ref, useTemplateRef } from "vue";
 import type { Edits } from "./edits";
 import Icon from "./Icon.vue";
-import { SAVER_VIEWER, type MatchPerspective } from "./perspective";
+import type { MatchPerspective } from "./perspective";
 import ReplayEdits from "./ReplayEdits.vue";
 import type { Row } from "./replays";
 
-const { row, view, viewer, edits } = defineProps<{
+const { row, edits } = defineProps<{
   row: Row;
   view: MatchPerspective;
   viewer: string;
+  sideTag: string;
   busy: boolean;
   edits: Edits;
   known: string[];
@@ -20,7 +21,6 @@ defineEmits<{ close: []; favorite: []; play: [] }>();
 const mark = computed(() => edits.mark(row.recording));
 const notes = computed(() => edits.view(row.recording));
 const title = computed(() => mark.value.name.trim() || row.name || row.title);
-const sideTag = computed(() => viewer === SAVER_VIEWER ? " · Saver" : " · You");
 const tab = ref("Players");
 const stats = { score: "Score", goals: "Goals", assists: "Assists", saves: "Saves", shots: "Shots" };
 const columns = computed(() => tab.value === "Goals" ? { goals: stats.goals } : stats);
@@ -60,9 +60,13 @@ async function done() {
     <p v-if="row.error">{{ row.error }}</p>
     <template v-if="row.readable">
       <div class="stadium">
-        <div><span>Blue{{ view.side === 0 ? sideTag : "" }}</span>{{ row.score?.blue ?? "?" }}</div>
+        <div class="team-score" :class="{ mine: view.side === 0 }">
+          <span>Blue{{ view.side === 0 ? sideTag : "" }}</span>{{ row.score?.blue ?? "?" }}
+        </div>
         <div class="verdict">{{ view.label || "Unknown" }}<small v-if="row.forfeit">Forfeit</small></div>
-        <div><span>Orange{{ view.side === 1 ? sideTag : "" }}</span>{{ row.score?.orange ?? "?" }}</div>
+        <div class="team-score" :class="{ mine: view.side === 1 }">
+          <span>Orange{{ view.side === 1 ? sideTag : "" }}</span>{{ row.score?.orange ?? "?" }}
+        </div>
       </div>
       <div class="meta">
         <span><bdi>{{ row.details[1] }}</bdi> {{ row.teamSize }}</span>

@@ -216,10 +216,21 @@ const visible = computed(() => {
 });
 const ordered = computed(() => visible.value.flatMap((group) => group.rows));
 const details = computed(() => found.value.find((row) => row.key === selected.value));
+const sideTag = computed(() =>
+  !viewer.value ? "" : viewer.value === SAVER_VIEWER ? " · Saver" : " · You",
+);
 const marked = computed(() => playing ? current : details.value?.key);
 
 function rowView(row: Row): MatchPerspective {
   return views.value.get(row.key) ?? { side: null, outcome: null, label: "" };
+}
+
+function scoreTitle(row: Row): string | undefined {
+  if (!row.score) return undefined;
+  const { side } = rowView(row);
+  const blue = `Blue${side === 0 ? sideTag.value : ""} ${row.score.blue}`;
+  const orange = `Orange${side === 1 ? sideTag.value : ""} ${row.score.orange}`;
+  return row.forfeit ? `Forfeit · ${blue} – ${orange}` : `${blue} – ${orange}`;
 }
 
 watch(viewer, () => { teammate.value = ""; });
@@ -772,7 +783,7 @@ function followClick(event: MouseEvent) {
               <span>Result</span><Icon :name="sortIcon('result')" />
             </button>
           </span>
-          <span role="columnheader">Score</span>
+          <span role="columnheader">Score (B–O)</span>
           <span class="duration" role="columnheader" :aria-sort="ariaSort('length')">
             <button type="button" class="sort-heading" tabindex="0" @click="toggleSort('length')">
               <span>Length</span><Icon :name="sortIcon('length')" />
@@ -827,11 +838,20 @@ function followClick(event: MouseEvent) {
                 <span class="result" :class="rowView(row).outcome ?? ''">
                   {{ rowView(row).label || (row.readable ? "Unknown" : "File error") }}
                 </span>
-                <span class="score">
-                  <small v-if="row.forfeit" title="Forfeit">FF</small>
+                <span class="score" :title="scoreTitle(row)">
+                  <small v-if="row.forfeit" class="ff" title="Forfeit">FF</small>
                   <template v-if="row.score">
-                    <span class="blue"><span class="hidden">Blue </span>{{ row.score.blue }}</span> –
-                    <span class="orange"><span class="hidden">Orange </span>{{ row.score.orange }}</span>
+                    <span class="blue" :class="{ mine: rowView(row).side === 0 }">
+                      <abbr class="team" aria-hidden="true">B</abbr>
+                      <span class="hidden">Blue{{ rowView(row).side === 0 ? sideTag : "" }} </span>
+                      {{ row.score.blue }}
+                    </span>
+                    <span class="sep" aria-hidden="true">–</span>
+                    <span class="orange" :class="{ mine: rowView(row).side === 1 }">
+                      <abbr class="team" aria-hidden="true">O</abbr>
+                      <span class="hidden">Orange{{ rowView(row).side === 1 ? sideTag : "" }} </span>
+                      {{ row.score.orange }}
+                    </span>
                   </template>
                   <template v-else>—</template>
                 </span>
@@ -881,7 +901,7 @@ function followClick(event: MouseEvent) {
       </footer>
     </section>
     <ReplayDetails v-if="details && !playing" :key="details.key" :row="details" :view="rowView(details)"
-      :viewer="viewer" :busy="busy" :edits="edits" :known="tags" :star-label="starLabel(details)"
+      :viewer="viewer" :side-tag="sideTag" :busy="busy" :edits="edits" :known="tags" :star-label="starLabel(details)"
       @favorite="toggleStar(details)" @play="select(details, true)" @close="selected = null; restoreFocus()">
       <section>
         <h3>File</h3>

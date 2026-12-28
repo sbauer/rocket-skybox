@@ -132,7 +132,7 @@ li { position: relative; min-width: 0 }
 .hidden { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%) }
 .fields {
   display: grid;
-  grid-template-columns: 15% minmax(0, 1fr) 18% 13% 12% minmax(76px, 10%);
+  grid-template-columns: 15% minmax(0, 1fr) 16% 12% minmax(124px, 15%) minmax(76px, 10%);
   align-items: center;
   gap: 0;
   width: 100%;
@@ -227,7 +227,13 @@ li { position: relative; min-width: 0 }
 .fields .loss, .leaders .loss, .records .loss, .error { color: var(--loss) }
 .fields .win, .fields .loss { background: color-mix(in srgb, currentColor 11%, transparent) }
 .score { font-weight: 650 }
-.score small { display: inline-block; font-size: 10px; margin-right: 4px }
+.score .ff { display: inline-block; font-size: 10px; margin-right: 4px; color: var(--quiet) }
+.score .sep { margin: 0 2px; color: var(--quiet); font-weight: 450 }
+.score .team { font-size: 10px; font-weight: 700; letter-spacing: .02em; margin-right: 2px; color: var(--ink); text-decoration: none }
+.score .blue, .score .orange { display: inline-flex; align-items: baseline; padding: 1px 4px; border-radius: 5px; border: 1.5px solid transparent }
+.score .blue { --team: var(--accent) }
+.score .orange { --team: var(--orange) }
+.score .mine { color: var(--ink); background: color-mix(in srgb, var(--team) 14%, transparent); border-color: var(--team) }
 .blue { color: var(--accent) }
 .orange { color: var(--orange) }
 .replay .roster, .replay .duration { font-size: 13px }
@@ -246,8 +252,8 @@ li { position: relative; min-width: 0 }
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 11px 14px 14px;
-  gap: 8px 0;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 42%);
+  gap: 8px 6px;
+  grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas: "date duration" "map map" "result score";
 }
 .cards .replay:hover { border-color: var(--accent) }
@@ -260,11 +266,12 @@ li { position: relative; min-width: 0 }
 .cards .result { grid-area: result }
 .cards .map { grid-area: map }
 .cards .map strong { font-size: 16px; letter-spacing: -.03em }
-.cards .score { grid-area: score; text-align: right; font-size: 19px; padding: 0 }
+.cards .score { grid-area: score; text-align: right; font-size: 16px; padding: 0 }
+.cards .score .team { font-size: 11px }
 .cards .single { grid-column: 1/-1 }
 .cards .single .replay {
   min-height: 69px;
-  grid-template-columns: minmax(0, 1fr) 16% minmax(92px, 16%) 18%;
+  grid-template-columns: minmax(0, 1fr) 15% minmax(88px, 15%) minmax(120px, 22%);
   grid-template-areas: "map duration result score";
   column-gap: 10px;
 }
@@ -274,7 +281,7 @@ li { position: relative; min-width: 0 }
 .cards .single .date { display: none }
 .cards .single .duration { text-align: left }
 @container (max-width: 768px) {
-  .table .fields { grid-template-columns: 19% minmax(0, 1fr) 17% 16% minmax(76px, 13%) }
+  .table .fields { grid-template-columns: 18% minmax(0, 1fr) 16% minmax(124px, 20%) minmax(76px, 13%) }
   .table .roster { display: none }
   .toolbar { padding-block: 12px }
   .toolbar h1 { font-size: 19px }
@@ -284,7 +291,9 @@ li { position: relative; min-width: 0 }
   .switch { margin-right: auto }
   .switch button, .toolbar > button, .toolbar select { padding-inline: 6px }
   .toolbar h1:has(+ .switch), .table .duration, .perspective .hint { display: none }
-  .table .fields { grid-template-columns: 23% minmax(0, 1fr) 23% 16%; font-size: 12px }
+  .table .fields { grid-template-columns: 22% minmax(0, 1fr) 18% minmax(116px, 24%); font-size: 12px }
+  .cards .score { font-size: 14px }
+  .cards .score .team { font-size: 10px }
 }
 aside, dialog { overflow: auto; overflow-wrap: anywhere; padding: 20px var(--pad) }
 aside { width: clamp(328px, 29vw, 428px); border-left: 1px solid var(--line) }
@@ -340,10 +349,19 @@ aside section, dialog h3 { border-top: 1px solid var(--line); margin-top: 16px; 
   text-align: center;
   padding-bottom: 14px;
 }
-.stadium div { width: 33%; font-size: 39px; font-weight: 730; line-height: 1.15 }
+.stadium .team-score {
+  width: 33%;
+  font-size: 39px;
+  font-weight: 730;
+  line-height: 1.15;
+  padding: 6px 0;
+  border-radius: 8px;
+  border: 1.5px solid transparent;
+}
+.stadium .mine { background: #ffffff14; border-color: #ffffff66 }
 .stadium span { color: #a2d9ff; display: block; text-transform: uppercase; letter-spacing: .04em; font-size: 10px; font-weight: 720 }
 .stadium div:last-child span { color: #ffd1a9 }
-.stadium .verdict { font-size: 14px; width: 29%; line-height: 1.45 }
+.stadium .verdict { font-size: 14px; width: 29%; line-height: 1.45; font-weight: 730 }
 .stadium small { display: block; font-size: 11px; color: #d2dfee }
 dialog { color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 14px; width: 420px }
 dialog::backdrop { background: #06132966 }
@@ -364,11 +382,11 @@ dialog label { display: grid; grid-template-columns: 30% 1fr; align-items: cente
   height: auto;
   padding: 10px 12px;
   gap: 4px;
-  grid-template-columns: minmax(0, 1fr) 32%;
+  grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas: "map score" "date duration" "result result";
 }
 .playing .map { grid-area: map }
-.playing .score { grid-area: score; text-align: right }
+.playing .score { grid-area: score; text-align: right; padding-right: 0; font-size: 13px }
 .playing .date { grid-area: date }
 .playing .duration { grid-area: duration; text-align: right }
 .playing .result { grid-area: result }
