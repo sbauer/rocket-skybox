@@ -10,6 +10,7 @@ fn main() {
         "choose_replay_folder",
         "reset_replay_folder",
         "open_listed_replay",
+        "move_replay",
         "list_edits",
         "edit_recording",
     ]);

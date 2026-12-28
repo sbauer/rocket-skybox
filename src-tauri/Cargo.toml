@@ -17,6 +17,9 @@ tauri = { version = "2.13.1", features = [] }
 tauri-plugin-dialog = "2.9.0"
 tauri-plugin-window-state = "2.5.1"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tauri = { version = "2.13.1", features = ["test"] }
 

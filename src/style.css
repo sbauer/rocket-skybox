@@ -125,13 +125,14 @@ li .star { position: absolute; top: 50%; right: 10px; transform: translateY(-50%
 li .star:hover, aside .star:hover { background: var(--hover) }
 .notice { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 var(--pad) 10px; padding: 8px 12px; border: 1px solid var(--loss); border-radius: 8px }
 .notice p { flex: 1 1 220px; min-width: 0; max-height: 60px; overflow: auto; overflow-wrap: anywhere; font-size: 13px }
+.notice.moved { border-color: var(--line) }
 footer { display: flex; gap: 10px; padding: 5px var(--pad); min-height: 27px; border-top: 1px solid var(--line) }
 ul { list-style: none; flex: 1; padding: 0; overflow: auto; border-top: 1px solid var(--line) }
 li { position: relative; min-width: 0 }
 .hidden { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%) }
 .fields {
   display: grid;
-  grid-template-columns: 15% minmax(0, 1fr) 17% 12% minmax(124px, 15%) 10%;
+  grid-template-columns: 15% minmax(0, 1fr) 16% 12% minmax(124px, 15%) minmax(76px, 10%);
   align-items: center;
   gap: 0;
   width: 100%;
@@ -156,6 +157,54 @@ li { position: relative; min-width: 0 }
   text-transform: uppercase;
   letter-spacing: .065em;
   font-weight: 650;
+}
+.cards .row-cell { height: 100% }
+.headings [aria-sort] {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding-right: 0;
+}
+.headings .sort-heading {
+  justify-content: flex-start;
+  gap: 4px;
+  min-height: 0;
+  height: 100%;
+  max-width: 100%;
+  padding: 0 2px 0 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+.headings .sort-heading > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.headings .sort-heading:hover:not([aria-disabled="true"]),
+.headings .sort-heading:focus-visible {
+  background: transparent;
+  color: var(--ink);
+}
+.headings [aria-sort="ascending"] .sort-heading,
+.headings [aria-sort="descending"] .sort-heading {
+  color: var(--accent);
+}
+.headings .sort-heading svg {
+  width: 12px;
+  height: 12px;
+  opacity: .45;
+}
+.headings .sort-heading:hover:not([aria-disabled="true"]) svg,
+.headings .sort-heading:focus-visible svg,
+.headings [aria-sort="ascending"] svg,
+.headings [aria-sort="descending"] svg {
+  opacity: 1;
 }
 .table .fields { padding-right: 48px }
 .table button { scroll-margin-top: 36px }
@@ -187,7 +236,7 @@ li { position: relative; min-width: 0 }
 .score .mine { color: var(--ink); background: color-mix(in srgb, var(--team) 14%, transparent); border-color: var(--team) }
 .blue { color: var(--accent) }
 .orange { color: var(--orange) }
-.roster, .duration { font-size: 13px }
+.replay .roster, .replay .duration { font-size: 13px }
 .cards {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -232,7 +281,7 @@ li { position: relative; min-width: 0 }
 .cards .single .date { display: none }
 .cards .single .duration { text-align: left }
 @container (max-width: 768px) {
-  .table .fields { grid-template-columns: 18% minmax(0, 1fr) 16% minmax(124px, 20%) 11% }
+  .table .fields { grid-template-columns: 18% minmax(0, 1fr) 16% minmax(124px, 20%) minmax(76px, 13%) }
   .table .roster { display: none }
   .toolbar { padding-block: 12px }
   .toolbar h1 { font-size: 19px }
@@ -242,7 +291,7 @@ li { position: relative; min-width: 0 }
   .switch { margin-right: auto }
   .switch button, .toolbar > button, .toolbar select { padding-inline: 6px }
   .toolbar h1:has(+ .switch), .table .duration, .perspective .hint { display: none }
-  .table .fields { grid-template-columns: 20% minmax(0, 1fr) 18% minmax(116px, 24%); font-size: 12px }
+  .table .fields { grid-template-columns: 22% minmax(0, 1fr) 18% minmax(116px, 24%); font-size: 12px }
   .cards .score { font-size: 14px }
   .cards .score .team { font-size: 10px }
 }
@@ -252,6 +301,8 @@ aside .close, dialog .close { float: right; padding: 5px; border: 0 }
 aside .star { float: right }
 aside p, dialog p { color: var(--quiet); margin: 8px 0; font-size: 13px }
 aside .primary { width: 100% }
+.file-actions { display: flex; flex-wrap: wrap; gap: 8px }
+.file-dialog label { grid-template-columns: auto 1fr; gap: 8px }
 .edits h3 { display: flex; justify-content: space-between; align-items: baseline }
 .edits label { display: grid; gap: 4px; margin-top: 10px; color: var(--quiet); font-size: 12px }
 .edits input, .edits textarea { width: 100%; color: var(--ink); background: var(--bg); font-size: 14px }

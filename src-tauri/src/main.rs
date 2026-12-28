@@ -58,6 +58,7 @@ fn set_up<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             library::choose_replay_folder,
             library::reset_replay_folder,
             library::open_listed_replay,
+            library::files::move_replay,
             recordings::list_edits,
             recordings::edit_recording,
         ])
@@ -243,7 +244,10 @@ mod tests {
         // A caller can't choose the folder.
         let other = json!({ "folder": "/", "dir": "/", "path": "/" });
         assert_eq!(call(&window, "replay_folder", other.clone()).unwrap(), path);
-        assert_eq!(call(&window, "list_replays", other).unwrap(), library);
+        let again = call(&window, "list_replays", other).unwrap();
+        assert_eq!(again["directory"], library["directory"]);
+        assert_eq!(again["replays"], library["replays"]);
+        assert_ne!(again["generation"], library["generation"]);
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -332,6 +336,7 @@ mod tests {
         let call = |cmd| call(&window, cmd, json!({}));
         assert_eq!(call("choose_replay_folder").unwrap(), "allowed");
         assert_eq!(call("reset_replay_folder").unwrap(), "allowed");
+        assert_eq!(call("move_replay").unwrap(), "allowed");
         assert!(call("unknown_command").is_err());
     }
 

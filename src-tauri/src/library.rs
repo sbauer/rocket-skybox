@@ -1,8 +1,10 @@
 //! The replay library: the replays in one folder, as `rocket replays list` finds them.
 //! `src/library.ts` documents the commands and their results for the window.
 
+pub mod files;
+
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     ffi::OsStr,
     fs::{self, File},
     io::{self, Write},
@@ -25,6 +27,7 @@ use crate::{
 const SCHEMA_VERSION: u64 = 1;
 
 type Recordings = Vec<(String, Arc<recordings::Listed>)>;
+type Files = HashMap<String, Option<Arc<recordings::Listed>>>;
 
 /// How many lists an edit can be late.
 const KEPT_LISTS: usize = 5;
@@ -36,7 +39,9 @@ pub struct Library(Mutex<Listed>);
 #[derive(Default)]
 struct Listed {
     /// The paths in the current list. Only these can be opened without the file dialog.
-    paths: Vec<String>,
+    files: Files,
+    /// Evidence for the next scan only. These paths aren't authorized by the current list.
+    moved: HashMap<PathBuf, recordings::Stamp>,
     /// The number of the current list, as counted by `started`.
     current: u64,
     /// The recordings in the last lists, with their keys. The first is the current list. The
@@ -51,6 +56,7 @@ struct Listed {
 /// `rocket`'s list. Its `docs/json.md` describes the fields.
 #[derive(Debug, Serialize)]
 pub struct Replays {
+    generation: u64,
     directory: String,
     replays: Vec<Replay>,
 }
@@ -153,28 +159,37 @@ struct RawPlayer {
 
 impl Replays {
     /// Gives each replay the key of its recording, and returns what is behind the keys.
-    fn recognize(&mut self, secret: &[u8; 32], number: u64, before: &Before) -> Recordings {
+    fn recognize(
+        &mut self,
+        secret: &[u8; 32],
+        number: u64,
+        before: &Before,
+    ) -> (Recordings, Files) {
+        self.generation = number;
         let mut recordings = Vec::new();
+        let mut files = Files::new();
         for replay in &mut self.replays {
-            if matches!(replay.status, Status::Unreadable) {
-                continue;
-            }
             let (id, modified) = (replay.replay_id.as_deref(), replay.modified.as_deref());
-            if let Some(listed) = recordings::Listed::new(id, &replay.path, modified, before) {
+            let file = recordings::Listed::new(id, &replay.path, modified, before).map(Arc::new);
+            files.insert(replay.path.clone(), file.clone());
+            if !matches!(replay.status, Status::Unreadable)
+                && let Some(listed) = file
+            {
                 let parts = listed.parts(number);
                 let parts: Vec<_> = parts.iter().map(Vec::as_slice).collect();
                 let key = opaque_key("r:", secret, &parts);
                 replay.recording = Some(key.clone());
-                recordings.push((key, Arc::new(listed)));
+                recordings.push((key, listed));
             }
         }
-        recordings
+        (recordings, files)
     }
 }
 
 impl RawReplays {
     fn into_replays(self, secret: &[u8; 32]) -> Replays {
         Replays {
+            generation: 0,
             directory: self.directory,
             replays: self
                 .replays
@@ -590,7 +605,8 @@ impl Library {
         remember(settings, folder)?;
         let mut listed = self.listed();
         listed.started += 1;
-        listed.paths.clear();
+        listed.files.clear();
+        listed.moved.clear();
         Ok(())
     }
 
@@ -603,8 +619,10 @@ impl Library {
         let (number, before) = {
             let mut listed = self.listed();
             listed.started += 1;
-            let current = listed.recordings.front().into_iter().flatten();
-            let before = Before::new(current.map(|(_, recording)| &**recording));
+            let before = Before::new(
+                listed.files.values().filter_map(Option::as_deref),
+                &listed.moved,
+            );
             (listed.started, before)
         };
         // Nothing is locked now. `rocket` can hang, for example on a network drive, and
@@ -619,8 +637,8 @@ impl Library {
             let bytes = rocket(&args)?;
             let secret = load_or_create_secret(settings, self);
             let mut replays = parse(&bytes, &secret)?;
-            let recordings = replays.recognize(&secret, number, &before);
-            Ok((replays, recordings))
+            let (recordings, files) = replays.recognize(&secret, number, &before);
+            Ok((replays, recordings, files))
         });
         let mut listed = self.listed();
         if listed.started != number {
@@ -631,12 +649,12 @@ impl Library {
         }
         listed.current = number;
         // Without a list, there is nothing to open.
-        listed.paths.clear();
+        listed.files.clear();
+        listed.moved.clear();
         listed.recordings.push_front(Vec::new());
         listed.recordings.truncate(KEPT_LISTS);
-        let (replays, recordings) = result?;
-        let paths = replays.replays.iter().map(|replay| replay.path.clone());
-        listed.paths = paths.collect();
+        let (replays, recordings, files) = result?;
+        listed.files = files;
         listed.recordings[0] = recordings;
         Ok(replays)
     }
@@ -666,8 +684,10 @@ impl Library {
     /// surely belongs to the listed file.
     fn find(&self, path: &str) -> Result<String, String> {
         let listed = self.listed();
-        let found = listed.paths.iter().find(|listed| *listed == path);
-        let found = found.ok_or("This replay is not in the current list")?;
+        let (found, _) = listed
+            .files
+            .get_key_value(path)
+            .ok_or("This replay is not in the current list")?;
         // `rocket` writes this character for what is not Unicode in a path. The path can
         // then be the one of another file, in the list or in another folder.
         if found.contains(char::REPLACEMENT_CHARACTER) {
@@ -864,7 +884,8 @@ mod tests {
         expected_replay["players"][1]["id"] = serde_json::Value::Null;
         // Only a finished list has the keys.
         expected_replay["recording"] = serde_json::Value::Null;
-        let expected = serde_json::json!({ "directory": "/d", "replays": [expected_replay] });
+        let expected =
+            serde_json::json!({ "generation": 0, "directory": "/d", "replays": [expected_replay] });
         assert_eq!(result, expected);
     }
 
@@ -1125,13 +1146,17 @@ mod tests {
     }
 
     #[test]
-    fn paths_with_replaced_characters_are_not_opened() {
+    fn paths_with_replaced_characters_are_not_opened_or_moved() {
         let library = Library::default();
         for path in ["/d/game\u{fffd}.replay", "/d\u{fffd}/a.replay"] {
             let replay = READABLE.replace("/d/a.replay", path);
             let list = || Ok(json(1, &replay));
-            library.list(Path::new("no-settings"), |_| list()).unwrap();
+            let scan = library.list(Path::new("no-settings"), |_| list()).unwrap();
             let error = library.find(path).unwrap_err();
+            assert!(error.contains("unreadable characters"), "{error}");
+            let error = library
+                .relocate(scan.generation, path, Path::new("new.replay"))
+                .unwrap_err();
             assert!(error.contains("unreadable characters"), "{error}");
         }
     }
