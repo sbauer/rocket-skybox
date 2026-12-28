@@ -156,7 +156,7 @@ struct RawPlayer {
 
 impl Replays {
     /// Gives each replay the key of its recording, and returns what is behind the keys.
-    fn recognize(&mut self, secret: &[u8; 32], started: SystemTime) -> Recordings {
+    fn recognize(&mut self, secret: &[u8; 32], number: u64, started: SystemTime) -> Recordings {
         let mut recordings = Vec::new();
         for replay in &mut self.replays {
             if matches!(replay.status, Status::Unreadable) {
@@ -164,7 +164,7 @@ impl Replays {
             }
             let (id, modified) = (replay.replay_id.as_deref(), replay.modified.as_deref());
             if let Some(listed) = recordings::Listed::new(id, &replay.path, modified, started) {
-                let parts = listed.parts();
+                let parts = listed.parts(number);
                 let parts: Vec<_> = parts.iter().map(Vec::as_slice).collect();
                 let key = opaque_key("r:", secret, &parts);
                 replay.recording = Some(key.clone());
@@ -575,7 +575,7 @@ impl Library {
             let bytes = rocket(&args)?;
             let secret = load_or_create_secret(settings, self);
             let mut replays = parse(&bytes, &secret)?;
-            let recordings = replays.recognize(&secret, started);
+            let recordings = replays.recognize(&secret, number, started);
             Ok((replays, recordings))
         });
         let mut listed = self.listed();

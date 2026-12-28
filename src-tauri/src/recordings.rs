@@ -4,14 +4,16 @@
 //! `src/recordings.ts` documents the command for the window. It can take long, for
 //! example on a network drive, but the list never waits for it.
 
+#[cfg(unix)]
+use std::fs::Metadata;
 use std::{
     collections::HashMap,
     fmt,
-    fs::{self, File, Metadata},
+    fs::{self, File},
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, PoisonError},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use serde::{Serialize, Serializer};
@@ -46,13 +48,21 @@ struct ListedFile {
 }
 
 /// Changes when the file does. This is only to notice changes between two steps, never
-/// to recognize a recording: a different file can have the same size and time.
+/// to recognize a recording: some drives don't keep `changed`, and then a different file
+/// can have the same stamp.
 #[derive(Clone, Debug, PartialEq)]
 struct Stamp {
+    file: Version,
+    /// If the path is a link, it can lead to another file without a change to any file.
+    link: Version,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Version {
     size: u64,
     modified: SystemTime,
-    #[cfg(unix)]
-    changed: (i64, i64),
+    /// When anything about the file changed. Unlike `modified`, programs can't set it.
+    changed: SystemTime,
 }
 
 impl Listed {
@@ -67,12 +77,13 @@ impl Listed {
         let id = id.filter(|id| usable(id)).map(Into::into);
         // `rocket` writes this character for what is not Unicode in a path.
         let file = (!path.contains(char::REPLACEMENT_CHARACTER)).then(|| {
-            let stamp = fs::metadata(path).ok().and_then(|found| Stamp::new(&found));
+            let stamp = Stamp::new(path.as_ref()).ok().flatten();
             ListedFile {
                 path: path.into(),
                 // `rocket`'s time has only whole seconds, so it can't be enough.
                 stamp: stamp.filter(|stamp| {
-                    stamp.is_before(started) && modified.and_then(seconds) == stamp.seconds()
+                    stamp.is_before(started)
+                        && modified.and_then(seconds) == whole_seconds(stamp.file.modified)
                 }),
                 fingerprint: OnceLock::new(),
             }
@@ -80,15 +91,16 @@ impl Listed {
         (id.is_some() || file.is_some()).then_some(Self { id, file })
     }
 
-    /// What makes this recording different from others in the list, for its key. The key is
-    /// the same in the next list, unless a file without an ID was changed or moved.
-    pub fn parts(&self) -> Vec<Vec<u8>> {
+    /// What makes this recording different from others, for its key. `list` is the number of
+    /// the list. Without an ID, it is not known if the file is still the same in the next
+    /// list, so it gets another key there, and edits with this key can't reach that file.
+    pub fn parts(&self, list: u64) -> Vec<Vec<u8>> {
         match (&self.id, &self.file) {
             (Some(id), _) => vec![b"recording".into(), id.as_bytes().into()],
             (None, Some(file)) => vec![
                 b"file".into(),
+                list.to_be_bytes().into(),
                 file.path.as_os_str().as_encoded_bytes().into(),
-                format!("{:?}", file.stamp).into(),
             ],
             (None, None) => Vec::new(),
         }
@@ -102,45 +114,128 @@ fn usable(id: &str) -> bool {
 }
 
 impl Stamp {
-    fn new(found: &Metadata) -> Option<Self> {
-        // Reading a pipe or a device could wait forever.
-        if !found.is_file() {
-            return None;
+    /// Returns nothing for what is not a file.
+    fn new(path: &Path) -> io::Result<Option<Self>> {
+        // Before opening it, because opening a pipe could wait forever.
+        if !fs::metadata(path)?.is_file() {
+            return Ok(None);
         }
-        Some(Self {
-            size: found.len(),
-            modified: found.modified().ok()?,
-            #[cfg(unix)]
-            changed: {
-                use std::os::unix::fs::MetadataExt;
-                (found.ctime(), found.ctime_nsec())
-            },
-        })
+        let (file, link) = Version::of(path)?;
+        Ok(Some(Self { file, link }))
     }
 
     fn is_before(&self, time: SystemTime) -> bool {
-        #[cfg(unix)]
-        {
-            let time = time
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap_or_default();
-            let time = (time.as_secs() as i64, i64::from(time.subsec_nanos()));
-            if self.changed > time {
-                return false;
-            }
-        }
-        self.modified <= time
+        let Self { file, link } = self;
+        [file.modified, file.changed, link.modified, link.changed]
+            .iter()
+            .all(|changed| *changed <= time)
+    }
+}
+
+impl Version {
+    /// The file that the path leads to, and the path itself.
+    #[cfg(unix)]
+    fn of(path: &Path) -> io::Result<(Self, Self)> {
+        let link = Self::new(&fs::symlink_metadata(path)?)?;
+        Ok((Self::new(&fs::metadata(path)?)?, link))
     }
 
-    /// Whole seconds since 1970, rounded down.
-    fn seconds(&self) -> Option<i64> {
-        match self.modified.duration_since(SystemTime::UNIX_EPOCH) {
-            Ok(after) => i64::try_from(after.as_secs()).ok(),
-            Err(before) => {
-                let before = before.duration();
-                let part = i64::from(before.subsec_nanos() > 0);
-                i64::try_from(before.as_secs()).ok().map(|s| -s - part)
-            }
+    #[cfg(unix)]
+    fn of_open(file: &File) -> io::Result<Self> {
+        Self::new(&file.metadata()?)
+    }
+
+    #[cfg(unix)]
+    fn new(found: &Metadata) -> io::Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let seconds = Duration::from_secs(found.ctime().unsigned_abs());
+        let changed = if found.ctime() < 0 {
+            SystemTime::UNIX_EPOCH - seconds
+        } else {
+            SystemTime::UNIX_EPOCH + seconds
+        };
+        Ok(Self {
+            size: found.len(),
+            modified: found.modified()?,
+            changed: changed + Duration::from_nanos(found.ctime_nsec().unsigned_abs()),
+        })
+    }
+
+    /// The file that the path leads to, and the path itself.
+    #[cfg(windows)]
+    fn of(path: &Path) -> io::Result<(Self, Self)> {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_READ_ATTRIBUTES: u32 = 0x80;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        // This doesn't read the content, which could be only in the cloud.
+        let open = |flags| {
+            let mut options = File::options();
+            options.access_mode(FILE_READ_ATTRIBUTES);
+            options.custom_flags(flags).open(path)
+        };
+        let link = Self::of_open(&open(FILE_FLAG_OPEN_REPARSE_POINT)?)?;
+        Ok((Self::of_open(&open(0)?)?, link))
+    }
+
+    #[cfg(windows)]
+    fn of_open(file: &File) -> io::Result<Self> {
+        use std::{ffi::c_void, os::windows::io::AsRawHandle};
+        /// `FILE_BASIC_INFO`. The times count 100 ns since 1601.
+        #[repr(C)]
+        #[derive(Default)]
+        struct BasicInfo {
+            creation_time: i64,
+            last_access_time: i64,
+            last_write_time: i64,
+            change_time: i64,
+            attributes: u32,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetFileInformationByHandleEx(
+                file: *mut c_void,
+                class: i32,
+                info: *mut c_void,
+                size: u32,
+            ) -> i32;
+        }
+        const FILE_BASIC_INFO: i32 = 0;
+        // From 1601 to 1970, in seconds.
+        const EPOCH: u64 = 11_644_473_600;
+        let mut info = BasicInfo::default();
+        // SAFETY: the handle is open, and `info` has the layout and size of this class.
+        let done = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FILE_BASIC_INFO,
+                (&raw mut info).cast(),
+                size_of::<BasicInfo>() as u32,
+            )
+        };
+        if done == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let time = |ticks: i64| {
+            let ticks = ticks.unsigned_abs();
+            let time = Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100);
+            SystemTime::UNIX_EPOCH - Duration::from_secs(EPOCH) + time
+        };
+        Ok(Self {
+            size: file.metadata()?.len(),
+            modified: time(info.last_write_time),
+            changed: time(info.change_time),
+        })
+    }
+}
+
+/// Whole seconds since 1970, rounded down.
+fn whole_seconds(time: SystemTime) -> Option<i64> {
+    match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_secs()).ok(),
+        Err(before) => {
+            let before = before.duration();
+            let part = i64::from(before.subsec_nanos() > 0);
+            i64::try_from(before.as_secs()).ok().map(|s| -s - part)
         }
     }
 }
@@ -170,18 +265,14 @@ impl ListedFile {
             return Ok(known);
         }
         let expected = self.stamp.as_ref().ok_or(Error::Changed)?;
-        // Before opening it, because opening a pipe could wait forever.
-        let same = |found: io::Result<Metadata>| match found {
-            Ok(found) if Stamp::new(&found).as_ref() == Some(expected) => Ok(()),
-            Ok(_) => Err(Error::Changed),
-            Err(error) => Err(Error::File(error)),
-        };
-        same(fs::metadata(&self.path))?;
+        let same = |same: bool| if same { Ok(()) } else { Err(Error::Changed) };
+        let path = || Stamp::new(&self.path).map_err(Error::File);
+        same(path()?.as_ref() == Some(expected))?;
         let mut file = File::open(&self.path).map_err(Error::File)?;
-        same(file.metadata())?;
+        same(Version::of_open(&file).map_err(Error::File)? == expected.file)?;
         let hash = sha256::of(&mut file).map_err(Error::File)?;
-        same(file.metadata())?;
-        same(fs::metadata(&self.path))?;
+        same(Version::of_open(&file).map_err(Error::File)? == expected.file)?;
+        same(path()?.as_ref() == Some(expected))?;
         Ok(self.fingerprint.get_or_init(|| sha256::hex(&hash)))
     }
 }
@@ -341,7 +432,7 @@ fn find(store: &Store, replay: &Listed) -> Result<Option<Recording>, Error> {
     };
     let found = store.find(FINGERPRINT, fingerprint)?;
     if let (Some(found), Some(id)) = (found, &replay.id) {
-        store.link(found, REPLAY_ID, id)?;
+        return Ok(Some(store.link(found, REPLAY_ID, id)?));
     }
     Ok(found)
 }
@@ -399,7 +490,7 @@ pub fn edit(
 
 #[cfg(test)]
 mod tests {
-    use std::{ffi::OsStr, time::Duration};
+    use std::ffi::OsStr;
 
     use serde_json::{Value, json};
 
@@ -687,6 +778,80 @@ mod tests {
         test.end();
     }
 
+    /// Writes other content of the same size, and keeps the time.
+    fn replace(path: &Path, content: &str) {
+        let modified = fs::metadata(path).unwrap().modified().unwrap();
+        let new = path.with_extension("new");
+        fs::write(&new, content).unwrap();
+        File::options()
+            .write(true)
+            .open(&new)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        fs::rename(new, path).unwrap();
+        let found = fs::metadata(path).unwrap();
+        assert_eq!(
+            (found.len(), found.modified().unwrap()),
+            (content.len() as u64, modified)
+        );
+    }
+
+    #[test]
+    fn replaced_files_with_the_same_size_and_time_are_noticed() {
+        let test = Test::new("recordings replaced");
+        test.write("a.replay", "one");
+        test.note("a.replay", "mine");
+        test.write("b.replay", "two");
+        let key = test.list()["b.replay"].clone().unwrap();
+        replace(&test.replays.join("b.replay"), "one");
+        assert!(matches!(&test.edits().unwrap()[&key], Found::Failed { .. }));
+        let error = test.edit(&key, Edit::Note("wrong")).unwrap_err();
+        assert!(matches!(error, Error::Changed), "{error}");
+
+        // While `rocket` reads it.
+        let key = test.list_with(|_| {
+            let list = test.rocket();
+            replace(&test.replays.join("b.replay"), "two");
+            Ok(list)
+        })["b.replay"]
+            .clone()
+            .unwrap();
+        let error = test.edit(&key, Edit::Note("wrong")).unwrap_err();
+        assert!(matches!(error, Error::Changed), "{error}");
+        test.end();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_to_another_file_are_noticed() {
+        use std::os::unix::fs::symlink;
+        let test = Test::new("recordings links");
+        let (first, second) = (test.folder.join("first"), test.folder.join("second"));
+        fs::write(&first, "one").unwrap();
+        fs::write(&second, "two").unwrap();
+        let modified = fs::metadata(&first).unwrap().modified().unwrap();
+        let other = File::options().write(true).open(&second).unwrap();
+        other.set_modified(modified).unwrap();
+        let link = test.replays.join("a.replay");
+        symlink(&first, &link).unwrap();
+        test.note("a.replay", "mine");
+        assert_eq!(test.notes(), pairs(&[("a.replay", "mine")]));
+
+        let key = test.list_with(|_| {
+            let list = test.rocket();
+            fs::remove_file(&link).unwrap();
+            symlink(&second, &link).unwrap();
+            Ok(list)
+        })["a.replay"]
+            .clone()
+            .unwrap();
+        let error = test.edit(&key, Edit::Note("wrong")).unwrap_err();
+        assert!(matches!(error, Error::Changed), "{error}");
+        assert!(test.notes().is_empty());
+        test.end();
+    }
+
     #[test]
     fn an_edit_from_before_a_refresh_reaches_its_recording() {
         let test = Test::new("recordings refresh");
@@ -695,6 +860,8 @@ mod tests {
         test.note("b.replay", "before");
         let keys = test.list();
         test.edits().unwrap();
+        // With and without the files.
+        test.list();
         fs::remove_file(test.replays.join("a.replay")).unwrap();
         fs::remove_file(test.replays.join("b.replay")).unwrap();
         assert!(test.list().is_empty());
@@ -844,7 +1011,7 @@ mod tests {
         let path = test_folder("recordings times").join("a");
         File::create(&path).unwrap().set_modified(half).unwrap();
         assert_eq!(
-            Stamp::new(&fs::metadata(&path).unwrap()).unwrap().seconds(),
+            whole_seconds(Stamp::new(&path).unwrap().unwrap().file.modified),
             Some(-1)
         );
         fs::remove_dir_all(path.parent().unwrap()).unwrap();

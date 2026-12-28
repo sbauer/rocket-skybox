@@ -235,9 +235,18 @@ impl Store {
         )?)
     }
 
-    /// Adds an identity to a recording, unless another one has it already.
-    pub fn link(&self, Recording(id): Recording, kind: &str, value: &str) -> Result<(), Error> {
-        self.write(|db| link(db, id, kind, value))
+    /// Adds an identity to a recording, unless another one has it already, for example from
+    /// another running copy of the app. Returns the recording that has it now.
+    pub fn link(
+        &self,
+        Recording(id): Recording,
+        kind: &str,
+        value: &str,
+    ) -> Result<Recording, Error> {
+        self.write(|db| {
+            link(db, id, kind, value)?;
+            Ok(find(db, kind, value)?.unwrap_or(Recording(id)))
+        })
     }
 
     /// Edits the recording with this identity, a kind and a value. Without one, edits the
@@ -720,6 +729,22 @@ mod tests {
         let store = Store::open(&path).unwrap();
         let found = saved(&store, "a");
         assert_eq!((found.tags.len(), found.revision), (40, 40));
+        drop(store);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn identities_stay_with_their_recording() {
+        let (folder, path) = start("store link");
+        let store = Store::open(&path).unwrap();
+        edit(&store, "a", Edit::Note("a")).unwrap();
+        edit(&store, "b", Edit::Note("b")).unwrap();
+        let find = |value| store.find("test", value).unwrap().unwrap();
+        let (a, b) = (find("a"), find("b"));
+        assert_eq!(store.link(a, "test", "new").unwrap(), a);
+        assert_eq!(store.link(b, "test", "new").unwrap(), a);
+        assert_eq!(saved(&store, "new").note, "a");
+        assert_eq!(saved(&store, "b").note, "b");
         drop(store);
         fs::remove_dir_all(folder).unwrap();
     }
