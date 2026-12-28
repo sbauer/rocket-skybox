@@ -12,6 +12,7 @@
     "allow-replay-folder",
     "allow-choose-replay-folder",
     "allow-reset-replay-folder",
-    "allow-open-listed-replay"
+    "allow-open-listed-replay",
+    "allow-list-edits"
   ]
 }

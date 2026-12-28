@@ -15,7 +15,7 @@ Repository-specific guidelines for working on `rocket-skybox`. The plan and the 
 | `rocket-cli.commit` | The commit of rocket-cli that `rocket` is built from. |
 | `index.html`, `vite.config.ts` | Entry page and settings of [Vite](https://vite.dev), which builds the window into `dist/` (not committed). |
 | `tsconfig.json` | TypeScript settings, with strict mode on. |
-| `src-tauri/src/` | The app, in Rust. `replay.rs` has the command that opens a replay, and serves the match page. `library.rs` has the commands for the replay library. `store.rs` has the database for stars and notes. `rocket.rs` runs the `rocket` program. `shortcut.js` runs in the window and in the match's frame. |
+| `src-tauri/src/` | The app, in Rust. `replay.rs` has the command that opens a replay, and serves the match page. `library.rs` has the commands for the replay library. `store.rs` has the database for stars and notes, and `recordings.rs` finds which recording a replay belongs to. `rocket.rs` runs the `rocket` program. `shortcut.js` runs in the window and in the match's frame. |
 | `src-tauri/binaries/` | The built `rocket` program (not committed). |
 | `src-tauri/tauri.conf.json` | Window, content security policy and packaging. |
 | `src-tauri/tauri.nightly.conf.json` | The nightly's own name and identifier, so that it doesn't share data with a release. Everything else comes from `tauri.conf.json`. |
@@ -83,7 +83,9 @@ The chosen folder is in `settings.json` in the app's configuration folder, and r
 
 ## Stars and notes
 
-`store.rs` keeps what the user adds to recordings in a SQLite database. Nothing uses it yet. This is the only copy, so the app never deletes the database or replaces it with an empty one: if it can't be opened, that is an error to show. To change the tables, add a migration to the end of `MIGRATIONS`, and never change a released one. `rusqlite` builds its own SQLite, which needs a C compiler.
+`recordings.rs` recognizes a recording by the ID in the replay or, without one, by the SHA-256 of the whole file. Never use a path, `MatchGUID`, size or time for that: they only help to notice that a file changed. The first edit adds a recording to the database, a list never does. Without an ID, a replay that something rewrites is another recording. `src/recordings.ts` documents the command that reads the edits. The window doesn't use it yet, and can't save edits.
+
+`store.rs` keeps what the user adds to recordings in a SQLite database, `library.sqlite3` in the app's local data folder. This is the only copy, so the app never deletes the database or replaces it with an empty one: if it can't be opened, that is an error to show. To change the tables, add a migration to the end of `MIGRATIONS`, and never change a released one. `rusqlite` builds its own SQLite, which needs a C compiler.
 
 ## Safety rules
 

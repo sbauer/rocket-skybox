@@ -2,12 +2,13 @@
 //! `src/library.ts` documents the commands and their results for the window.
 
 use std::{
+    collections::VecDeque,
     ffi::OsStr,
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
     process,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::SystemTime,
 };
 
@@ -15,10 +16,18 @@ use serde::{Deserialize, Serialize};
 use tauri::{Manager, Runtime, WebviewWindow, async_runtime::spawn_blocking};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
-use crate::{replay, rocket};
+use crate::{
+    recordings::{self, Before},
+    replay, rocket, sha256,
+};
 
 /// The version of `rocket`'s list that `Replays` describes.
 const SCHEMA_VERSION: u64 = 1;
+
+type Recordings = Vec<(String, Arc<recordings::Listed>)>;
+
+/// How many lists an edit can be late.
+const KEPT_LISTS: usize = 5;
 
 /// What the app knows about the library while it runs.
 #[derive(Default)]
@@ -28,6 +37,11 @@ pub struct Library(Mutex<Listed>);
 struct Listed {
     /// The paths in the current list. Only these can be opened without the file dialog.
     paths: Vec<String>,
+    /// The number of the current list, as counted by `started`.
+    current: u64,
+    /// The recordings in the last lists, with their keys. The first is the current list. The
+    /// others are for edits that are still on their way when a newer list arrives.
+    recordings: VecDeque<Recordings>,
     /// Starting a list or changing the folder invalidates earlier scans.
     started: u64,
     /// Secret cached for this app session so player keys stay stable across refreshes.
@@ -50,6 +64,8 @@ struct Replay {
     status: Status,
     error: Option<String>,
     replay_id: Option<String>,
+    /// The key for stars and notes, if the recording can be recognized.
+    recording: Option<String>,
     name: Option<String>,
     date: Option<String>,
     map: Option<String>,
@@ -135,6 +151,27 @@ struct RawPlayer {
     epic_account_id: Option<String>,
 }
 
+impl Replays {
+    /// Gives each replay the key of its recording, and returns what is behind the keys.
+    fn recognize(&mut self, secret: &[u8; 32], number: u64, before: &Before) -> Recordings {
+        let mut recordings = Vec::new();
+        for replay in &mut self.replays {
+            if matches!(replay.status, Status::Unreadable) {
+                continue;
+            }
+            let (id, modified) = (replay.replay_id.as_deref(), replay.modified.as_deref());
+            if let Some(listed) = recordings::Listed::new(id, &replay.path, modified, before) {
+                let parts = listed.parts(number);
+                let parts: Vec<_> = parts.iter().map(Vec::as_slice).collect();
+                let key = opaque_key("r:", secret, &parts);
+                replay.recording = Some(key.clone());
+                recordings.push((key, Arc::new(listed)));
+            }
+        }
+        recordings
+    }
+}
+
 impl RawReplays {
     fn into_replays(self, secret: &[u8; 32]) -> Replays {
         Replays {
@@ -158,6 +195,7 @@ impl RawReplay {
             status: self.status,
             error: self.error,
             replay_id: self.replay_id,
+            recording: None,
             name: self.name,
             date: self.date,
             map: self.map,
@@ -239,7 +277,7 @@ fn opaque_key(prefix: &str, secret: &[u8; 32], parts: &[&[u8]]) -> String {
         input.extend_from_slice(&(part.len() as u64).to_be_bytes());
         input.extend_from_slice(part);
     }
-    let digest = sha256(&input);
+    let digest = hash(&input);
     let mut key = String::with_capacity(prefix.len() + 32);
     key.push_str(prefix);
     for byte in &digest[..16] {
@@ -247,6 +285,10 @@ fn opaque_key(prefix: &str, secret: &[u8; 32], parts: &[&[u8]]) -> String {
         let _ = write!(key, "{byte:02x}");
     }
     key
+}
+
+fn hash(mut data: &[u8]) -> [u8; 32] {
+    sha256::of(&mut data).expect("reading from memory can't fail")
 }
 
 /// Reads or creates a per-installation 32-byte secret beside `settings.json`,
@@ -354,7 +396,7 @@ fn random_secret() -> [u8; 32] {
     fallback.extend_from_slice(&process::id().to_be_bytes());
     let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
     fallback.extend_from_slice(&now.as_nanos().to_be_bytes());
-    sha256(&fallback)
+    hash(&fallback)
 }
 
 #[cfg(unix)]
@@ -395,77 +437,6 @@ fn os_random_bytes() -> io::Result<[u8; 32]> {
             "BCryptGenRandom failed: {status}"
         )))
     }
-}
-
-/// Minimal FIPS 180-4 SHA-256 so player keys need no extra crate dependency.
-fn sha256(data: &[u8]) -> [u8; 32] {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-        0xc67178f2,
-    ];
-    let mut state: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity((data.len() + 9).div_ceil(64) * 64);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while padded.len() % 64 != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-    for block in padded.as_chunks::<64>().0 {
-        let mut w = [0u32; 64];
-        for (i, chunk) in block.as_chunks::<4>().0.iter().enumerate() {
-            w[i] = u32::from_be_bytes(*chunk);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-        for (slot, delta) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
-            *slot = slot.wrapping_add(delta);
-        }
-    }
-    let mut out = [0u8; 32];
-    for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
-        *chunk = word.to_be_bytes();
-    }
-    out
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -623,16 +594,18 @@ impl Library {
         Ok(())
     }
 
-    fn list(
+    pub fn list(
         &self,
         settings: &Path,
         rocket: impl FnOnce(&[&OsStr]) -> Result<Vec<u8>, rocket::Error>,
     ) -> Result<Replays, ListError> {
         // Before the settings are read, so that the last list has the last folder.
-        let number = {
+        let (number, before) = {
             let mut listed = self.listed();
             listed.started += 1;
-            listed.started
+            let current = listed.recordings.front().into_iter().flatten();
+            let before = Before::new(current.map(|(_, recording)| &**recording));
+            (listed.started, before)
         };
         // Nothing is locked now. `rocket` can hang, for example on a network drive, and
         // the list of another folder must not wait for it.
@@ -645,7 +618,9 @@ impl Library {
             }
             let bytes = rocket(&args)?;
             let secret = load_or_create_secret(settings, self);
-            parse(&bytes, &secret)
+            let mut replays = parse(&bytes, &secret)?;
+            let recordings = replays.recognize(&secret, number, &before);
+            Ok((replays, recordings))
         });
         let mut listed = self.listed();
         if listed.started != number {
@@ -654,10 +629,37 @@ impl Library {
                 message: "A newer list was started".into(),
             });
         }
+        listed.current = number;
         // Without a list, there is nothing to open.
-        let replays = result.iter().flat_map(|result| &result.replays);
-        listed.paths = replays.map(|replay| replay.path.clone()).collect();
-        result
+        listed.paths.clear();
+        listed.recordings.push_front(Vec::new());
+        listed.recordings.truncate(KEPT_LISTS);
+        let (replays, recordings) = result?;
+        let paths = replays.replays.iter().map(|replay| replay.path.clone());
+        listed.paths = paths.collect();
+        listed.recordings[0] = recordings;
+        Ok(replays)
+    }
+
+    /// The recordings in the current list, copies included, and the number of that list.
+    pub fn recordings(&self) -> (u64, Recordings) {
+        let listed = self.listed();
+        let current = listed.recordings.front().cloned();
+        (listed.current, current.unwrap_or_default())
+    }
+
+    /// Whether no newer list was started.
+    pub fn is_current(&self, number: u64) -> bool {
+        self.listed().started == number
+    }
+
+    /// All files that had this key in the last lists, the current one first.
+    pub fn copies(&self, key: &str) -> Vec<Arc<recordings::Listed>> {
+        let listed = self.listed();
+        let all = listed.recordings.iter().flatten();
+        all.filter(|(other, _)| other == key)
+            .map(|(_, recording)| recording.clone())
+            .collect()
     }
 
     /// Returns the path from the current list that is the same as this one, if it
@@ -860,6 +862,8 @@ mod tests {
         assert!(nova_id.starts_with("a:"), "{nova_id}");
         expected_replay["players"][0]["id"] = nova_id.into();
         expected_replay["players"][1]["id"] = serde_json::Value::Null;
+        // Only a finished list has the keys.
+        expected_replay["recording"] = serde_json::Value::Null;
         let expected = serde_json::json!({ "directory": "/d", "replays": [expected_replay] });
         assert_eq!(result, expected);
     }
@@ -1058,28 +1062,6 @@ mod tests {
     }
 
     #[test]
-    fn sha256_matches_standard_vectors() {
-        let hex = |bytes: &[u8]| {
-            sha256(bytes)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-        };
-        assert_eq!(
-            hex(b""),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-        assert_eq!(
-            hex(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        assert_eq!(
-            hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
-            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
-        );
-    }
-
-    #[test]
     fn unknown_match_fields_stay_unknown() {
         let mut replay: serde_json::Value = serde_json::from_str(READABLE).unwrap();
         for field in [
@@ -1096,6 +1078,7 @@ mod tests {
         replay["saved_by_team_derived"] = false.into();
         replay["players"] = serde_json::json!([]);
         let result = parse(&json(1, &replay.to_string()), &TEST_SECRET).unwrap();
+        replay["recording"] = serde_json::Value::Null;
         assert_eq!(serde_json::to_value(&result.replays[0]).unwrap(), replay);
     }
 
@@ -1377,6 +1360,8 @@ mod tests {
             *other.as_object().unwrap()
         );
         assert_eq!(remembered(&settings).unwrap(), None);
+        // What was saved for the old list is outdated too.
+        assert!(!library.is_current(library.recordings().0));
         let after_restart = Library::default().list(&settings, |args| {
             assert_eq!(args, ["replays", "list", "--format", "json"]);
             Ok(json(1, ""))

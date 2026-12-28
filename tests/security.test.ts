@@ -42,6 +42,7 @@ test("the window has only the permissions the app uses", () => {
     "allow-choose-replay-folder",
     "allow-reset-replay-folder",
     "allow-open-listed-replay",
+    "allow-list-edits",
   ]);
 });
 
