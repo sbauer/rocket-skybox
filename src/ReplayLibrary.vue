@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from "vue";
 import { sameTag, useEdits, type EditView } from "./edits";
 import Icon from "./Icon.vue";
-import ReplayEdits from "./ReplayEdits.vue";
+import ReplayDetails from "./ReplayDetails.vue";
 import { chooseReplayFolder, listReplays, moveReplay, replayFolder, resetReplayFolder, type Library } from "./library";
 import {
   loadViewer,
@@ -216,24 +216,10 @@ const visible = computed(() => {
 });
 const ordered = computed(() => visible.value.flatMap((group) => group.rows));
 const details = computed(() => found.value.find((row) => row.key === selected.value));
-const detailsView = computed(() => (details.value ? rowView(details.value) : null));
-const sideTag = computed(() =>
-  !viewer.value ? "" : viewer.value === SAVER_VIEWER ? " · Saver" : " · You",
-);
 const marked = computed(() => playing ? current : details.value?.key);
 
 function rowView(row: Row): MatchPerspective {
   return views.value.get(row.key) ?? { side: null, outcome: null, label: "" };
-}
-
-function matchSummary(row: Row): string[] {
-  const { label } = rowView(row);
-  return [
-    row.teamSize,
-    row.duration && `~${row.duration}`,
-    label,
-    row.forfeit ? "Forfeit" : "",
-  ].filter(Boolean);
 }
 
 watch(viewer, () => { teammate.value = ""; });
@@ -894,42 +880,15 @@ function followClick(event: MouseEvent) {
         <slot v-if="!playing" name="version" />
       </footer>
     </section>
-    <aside v-if="details && !playing" :key="details.key" aria-label="Replay details">
-      <button class="close" tabindex="0" aria-label="Close details" @click="selected = null; restoreFocus()">
-        <Icon name="close" />
-      </button>
-      <button v-if="details.recording" class="star" tabindex="0" :title="starLabel(details)"
-        :class="{ failed: edits.mark(details.recording).error }"
-        :aria-label="`${starLabel(details)}: ${titleOf(details)}`"
-        :aria-pressed="edits.mark(details.recording).favorite" :aria-busy="edits.mark(details.recording).saving"
-        :aria-disabled="edits.mark(details.recording).state !== 'ready'" @click="toggleStar(details)">
-        <Icon name="star" :solid="edits.mark(details.recording).favorite" />
-      </button>
-      <h2><bdi>{{ titleOf(details) }}</bdi></h2>
-      <p v-if="titleOf(details) !== details.title"><bdi>{{ details.title }}</bdi></p>
-      <p v-if="details.name"><bdi>{{ details.name }}</bdi></p>
-      <p>{{ details.details.join(" · ") }}</p>
-      <p v-if="details.error">{{ details.error }}</p>
-      <div v-if="details.score" class="stadium">
-        <div><span>Blue{{ detailsView?.side === 0 ? sideTag : "" }}</span>{{ details.score.blue }}</div>
-        <div><span>Orange{{ detailsView?.side === 1 ? sideTag : "" }}</span>{{ details.score.orange }}</div>
-      </div>
-      <p v-if="matchSummary(details).length">{{ matchSummary(details).join(" · ") }}</p>
-      <button class="primary" tabindex="0" :disabled="busy || !details.readable" @click="select(details, true)">
-        <Icon name="play" /> Play replay
-      </button>
-      <ReplayEdits v-if="details.readable" :key="details.recording ?? ''" :edits="edits"
-        :recording="details.recording" :name="details.title" :known="tags" />
-      <section v-for="team in details.teams" :key="team.label">
-        <h3>{{ team.label }}</h3>
-        <p v-for="(player, i) in team.players" :key="i">
-          <bdi>{{ player.label }}</bdi>{{ team.team !== null && player.id === viewer && detailsView?.side === team.team ? " · You" : "" }}
-        </p>
-      </section>
-      <p v-if="details.savedBy" class="saved-by">Saved by <bdi>{{ details.savedBy }}</bdi></p>
+    <ReplayDetails v-if="details && !playing" :key="details.key" :row="details" :view="rowView(details)"
+      :viewer="viewer" :busy="busy" :edits="edits" :known="tags" :star-label="starLabel(details)"
+      @favorite="toggleStar(details)" @play="select(details, true)" @close="selected = null; restoreFocus()">
       <section>
         <h3>File</h3>
         <p><bdi>{{ details.file }}</bdi></p>
+        <p v-if="details.name && edits.mark(details.recording).name.trim() && details.name !== titleOf(details)">
+          Original name: <bdi>{{ details.name }}</bdi>
+        </p>
         <div class="file-actions">
           <button tabindex="0" :disabled="busy || loading" :aria-disabled="busy || loading || waitingForSaves"
             @click="fileAction($event, true)">Rename file...</button>
@@ -937,7 +896,7 @@ function followClick(event: MouseEvent) {
             @click="fileAction($event, false)">Move to folder...</button>
         </div>
       </section>
-    </aside>
+    </ReplayDetails>
     <slot />
   </div>
   <dialog ref="settings" class="library-settings" aria-labelledby="settings-title" @close="chooseError = ''">

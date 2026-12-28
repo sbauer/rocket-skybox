@@ -288,10 +288,33 @@ li { position: relative; min-width: 0 }
 }
 aside, dialog { overflow: auto; overflow-wrap: anywhere; padding: 20px var(--pad) }
 aside { width: clamp(328px, 29vw, 428px); border-left: 1px solid var(--line) }
-aside .close, dialog .close { float: right; padding: 5px; border: 0 }
-aside .star { float: right }
+dialog .close { float: right; padding: 5px; border: 0 }
 aside p, dialog p { color: var(--quiet); margin: 8px 0; font-size: 13px }
-aside .primary { width: 100% }
+aside .primary { width: 100%; font-size: 14px }
+.detail-head, .meta, .meta span, .organize, .organize span { display: flex; align-items: center; gap: 6px }
+.detail-head { gap: 4px }
+.detail-head h2 { margin-right: auto; font-size: 21px }
+.detail-head button, .organize button { border: 0; padding: 5px; color: var(--quiet); flex-shrink: 0 }
+.subtitle { margin: 1px 0 15px }
+.meta { justify-content: space-between; font-size: 13px; margin: 12px 0 16px; font-weight: 550 }
+.meta span:last-child { flex-shrink: 0 }
+.meta svg { color: var(--quiet); width: 15px }
+.tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--line); margin-top: 14px }
+.tabs button { padding: 11px 1px; border: 0; border-radius: 0; color: var(--quiet) }
+.tabs button[aria-pressed="true"] { color: var(--accent); box-shadow: inset 0 -2px var(--accent) }
+.stats { width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 14px; font-size: 12px; text-align: right }
+.stats th, .stats td { padding: 5px 0; font-weight: 550 }
+.stats thead { color: var(--quiet); font-size: 10px }
+.stats th:first-child { width: 35%; text-align: left }
+.stats tbody th { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.stats thead th:first-child { font-size: 13px; font-weight: 700 }
+.stats th:first-child:nth-last-child(2) { width: 75% }
+.saved-by { font-size: 12px; margin: 0 }
+.note { white-space: pre-wrap; margin-top: 18px; color: var(--ink) }
+.organize { margin-top: 17px; padding-top: 10px; border-top: 1px solid var(--line); flex-wrap: wrap }
+.organize span { max-width: 100%; background: var(--current); color: var(--accent); padding: 4px 8px; border-radius: 6px; font-size: 12px }
+.organize svg { width: 14px }
+.edits { margin-bottom: 10px }
 .file-actions { display: flex; flex-wrap: wrap; gap: 8px }
 .file-dialog label { grid-template-columns: auto 1fr; gap: 8px }
 .edits h3 { display: flex; justify-content: space-between; align-items: baseline }
@@ -303,22 +326,23 @@ aside .primary { width: 100% }
 .tags li { display: flex; align-items: center; max-width: 100%; padding-left: 9px; border-radius: 8px; background: var(--current); color: var(--accent); font-size: 12px }
 .tags bdi { overflow: hidden; text-overflow: ellipsis }
 .tags button { min-height: 26px; padding: 4px 6px; border: 0; background: none }
-aside section, aside .saved-by, dialog h3 { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px }
+aside section, dialog h3 { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px }
 .stadium {
   display: flex;
-  justify-content: space-around;
-  background: linear-gradient(120deg, #153967, #10203c 52%, #563324);
+  align-items: center;
+  justify-content: center;
+  background: #10203c url("./stands.svg") center/100% 100% no-repeat;
   border-radius: 12px;
+  height: clamp(105px, 16vh, 145px);
   color: white;
-  font-size: 34px;
-  font-weight: 730;
   text-align: center;
-  padding: 16px;
-  margin: 16px 0;
+  padding-bottom: 14px;
 }
-.stadium div { width: 45% }
-.stadium span { color: #a2d9ff; display: block; text-transform: uppercase; font-size: 11px }
+.stadium div { width: 33%; font-size: 39px; font-weight: 730; line-height: 1.15 }
+.stadium span { color: #a2d9ff; display: block; text-transform: uppercase; letter-spacing: .04em; font-size: 10px; font-weight: 720 }
 .stadium div:last-child span { color: #ffd1a9 }
+.stadium .verdict { font-size: 14px; width: 29%; line-height: 1.45 }
+.stadium small { display: block; font-size: 11px; color: #d2dfee }
 dialog { color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 14px; width: 420px }
 dialog::backdrop { background: #06132966 }
 .library-settings { width: 520px }

@@ -196,7 +196,10 @@ test("searches both rosters and shows the saver's result only when Saver perspec
   const row = wrapper.get(".replay");
   expect(row.text()).toContain(`${HOSTILE} (bot)`);
   await row.trigger("click");
-  expect(wrapper.get("aside").text()).toContain("2v2 · ~6:09 · Saver: win · Forfeit");
+  expect(wrapper.get("aside .meta").text()).toContain("Online 2v2");
+  expect(wrapper.get("aside .meta").text()).toContain("~6:09");
+  expect(wrapper.get(".verdict").text()).toContain("Saver: win");
+  expect(wrapper.get(".verdict small").text()).toBe("Forfeit");
   expect(wrapper.get("aside .stadium").text()).toContain("Orange · Saver");
   await wrapper.get("aside .primary").trigger("click");
   expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/1.replay" }]]);
@@ -1057,6 +1060,58 @@ const saved = (fields: Partial<SavedEdits> = {}): SavedEdits =>
 const known = (position: number, fields: object = {}) =>
   readable(position, { recording: `r:${position}`, ...fields });
 
+test("details group recorded stats by team, keep zeros and never infer goal times or overtime", async () => {
+  const { wrapper, list } = start();
+  await list([known(1, {
+    name: "Comeback", length_seconds: 401, winner: 0, players: [
+      { id: "a:sky", name: "Sky", team: 1, score: 97, goals: 0, assists: null, saves: 3, shots: 2 },
+      { name: HOSTILE, team: 0, goals: 2 },
+      { name: "Guest", team: null, goals: null },
+    ],
+  }), known(2, { blue_score: null, orange_score: null })]);
+  await wrapper.get('[aria-label="Viewing as"]').setValue("a:sky");
+  await wrapper.get(".replay").trigger("click");
+  expect(wrapper.get("aside h2").text()).toBe("Comeback");
+  expect(wrapper.get(".subtitle").text()).toContain("Sovereign Heights");
+  expect(wrapper.get(".verdict").text()).toBe("Loss");
+  expect(wrapper.get('[aria-label="Orange Players"] tbody th').text()).toBe("Sky · You");
+  expect(wrapper.findAll('[aria-label="Orange Players"] td').map(cell => cell.text())).toEqual(["97", "0", "—", "3", "2"]);
+  expect(wrapper.get('[aria-label="Blue Players"]').text()).toContain(HOSTILE);
+  expect(wrapper.find("aside img").exists()).toBe(false);
+  await wrapper.get(".tabs button:nth-child(2)").trigger("click");
+  expect(wrapper.get("aside").text()).toContain("Goal times are not available");
+  expect(wrapper.findAll(".stats td").map(cell => cell.text())).toEqual(["2", "0", "—"]);
+  await wrapper.findAll(".replay")[1]!.trigger("click");
+  expect(wrapper.get(".tabs [aria-pressed=true]").text()).toBe("Players");
+  expect(wrapper.get("aside").text()).toContain("No player information");
+  expect(wrapper.get(".stadium").text()).toContain("Unknown");
+  expect(wrapper.get(".stadium").text().match(/\?/g)).toHaveLength(2);
+});
+
+test("shows saved tags, reads notes as text and returns from editing with the last tag saved", async () => {
+  const state = saved({ tags: ["Review"], note: HOSTILE });
+  const { wrapper, list } = start({}, {
+    list: () => ({ "r:1": state }),
+    edit: () => ({ ...state, tags: ["Review", "Final"] }),
+  });
+  await list([known(1)]);
+  await flushPromises();
+  await wrapper.get(".replay").trigger("click");
+  expect(wrapper.get(".organize bdi").text()).toBe("Review");
+  expect(wrapper.find(".edits").exists()).toBe(false);
+  await wrapper.get(".tabs button:last-child").trigger("click");
+  expect(wrapper.get(".note").text()).toBe(HOSTILE);
+  expect(wrapper.find("aside img").exists()).toBe(false);
+  await wrapper.get(".organize button").trigger("click");
+  const tag = wrapper.get(".edits input[list]");
+  expect(document.activeElement).toBe(tag.element);
+  await tag.setValue("Final");
+  await wrapper.get(".edits + button").trigger("click");
+  await flushPromises();
+  expect(wrapper.get(".organize").text()).toContain("Final");
+  expect(wrapper.get(".note").text()).toBe(HOSTILE);
+});
+
 test.each(["Sessions", "Table"])("renaming a file in %s keeps the filters and selects its new path", async (layout) => {
   const { wrapper, list, calls } = start({}, {
     list: () => ({ "r:1": saved({ name: "My title", favorite: true }) }),
@@ -1149,6 +1204,7 @@ test("moving waits for the focused tag and stops on a failed save", async () => 
   await list([known(1)]);
   await flushPromises();
   await wrapper.get(".replay").trigger("click");
+  await wrapper.get(".organize button").trigger("click");
   const tag = wrapper.get<HTMLInputElement>(".edits input[list]");
   tag.element.focus();
   await tag.setValue("clutch");
@@ -1171,6 +1227,7 @@ test("cancelling while a save is pending never starts the move", async () => {
   await list([known(1)]);
   await flushPromises();
   await wrapper.get(".replay").trigger("click");
+  await wrapper.get(".organize button").trigger("click");
   await wrapper.get(".edits textarea").setValue("Final");
   const move = wrapper.get<HTMLButtonElement>(".file-actions button:last-child");
   await move.trigger("click");
@@ -1259,7 +1316,9 @@ test("saves each edit at once and shows what the app confirmed", async () => {
   await list([known(1), known(2)]);
   await flushPromises();
   await wrapper.findAll(".replay")[1]!.trigger("click");
+  await wrapper.get('[aria-label="Edit name, tags and note"]').trigger("click");
   const panel = wrapper.get(".edits");
+  expect(document.activeElement).toBe(panel.get("input").element);
   expect(panel.get("small").text()).toBe("");
   await panel.get("textarea").setValue("a\nb");
   await panel.get("input").setValue("Final");
@@ -1292,6 +1351,7 @@ test("keeps the replay open while it is edited out of the search and filters", a
   await wrapper.get(".toolbar .star").trigger("click");
   await wrapper.get("input[type=search]").setValue("first");
   await wrapper.get(".replay").trigger("click");
+  await wrapper.get(".organize button").trigger("click");
   await wrapper.get("textarea").setValue("other");
   await wrapper.get("aside .star").trigger("click");
   await flushPromises();
@@ -1317,12 +1377,14 @@ test("a star that can't be saved goes back, and a note stays", async () => {
   expect(wrapper.get("li .star").attributes("aria-pressed")).toBe("false");
   expect(wrapper.get("li .star").attributes("title")).toContain("Not saved: The disk is full");
   await wrapper.findAll(".replay")[1]!.trigger("click");
+  await wrapper.get(".organize button").trigger("click");
   await wrapper.get("textarea").setValue("my text");
   await flushPromises();
   expect(wrapper.get(".notice").text()).toContain("Changes to 2 replays are not saved. The disk is full");
   // Also after another replay was selected.
   await wrapper.get(".replay").trigger("click");
   await wrapper.findAll(".replay")[1]!.trigger("click");
+  await wrapper.get(".organize button").trigger("click");
   expect(wrapper.get("textarea").element.value).toBe("my text");
   works = true;
   await wrapper.get(".notice button").trigger("click");
@@ -1385,6 +1447,7 @@ test("only a button that names the text replaces one that changed", async () => 
   state = { ...state, note: "newer note" };
   error = { kind: "replaced", message: "changed" };
   await wrapper.get(".replay").trigger("click");
+  await wrapper.get(".organize button").trigger("click");
   await wrapper.get("textarea").setValue("one!");
   await flushPromises();
   expect(wrapper.get(".notice").text()).toContain("Database locked");
@@ -1453,6 +1516,7 @@ test("keys work on the star and in the note", async () => {
   await star.trigger("keydown", { key: "ArrowRight" });
   expect(document.activeElement).toBe(wrapper.findAll(".replay")[1]!.element);
   await wrapper.get(".replay").trigger("click");
+  await wrapper.get(".organize button").trigger("click");
   const note = wrapper.get("textarea");
   note.element.focus();
   await note.trigger("keydown", { key: "/" });

@@ -16,7 +16,9 @@ Search by map, date, mode, replay name or player. When recorded, the list also s
 
 Choose a specific player and open **Teammate records** to see wins and losses together within the current search and filters. Select a teammate to show just the games counted, not games against them or games with an unknown result. The filter stays on across Sessions, Table and playback. Remove it with the **With** button or change players.
 
-Use the star on a replay to mark it as a favorite. In its details you can also give it a name, tags and a note. Changes are saved as you type, and the search finds them. The star next to **Filters** shows only favorites, and **Filters** can also show one tag. Skybox keeps all of this in its own data folder on your computer, never in the replay files.
+Select a replay to see its score and result. **Players** shows the stats recorded for each team. A dash means the stat is missing, not zero. **Goals** shows player totals, not goal times. **Notes** shows your note.
+
+Use the star on a replay to mark it as a favorite. Choose the pencil in its details to give it a name, tags and a note. Changes are saved as you type, and the search finds them. The star next to **Filters** shows only favorites, and **Filters** can also show one tag. Skybox keeps all of this in its own data folder on your computer, never in the replay files.
 
 The name under **Your notes** only changes the title in Skybox. Under **File**, use **Rename file...** or **Move to folder...** to change the actual file location. Check both paths before confirming. Your edits follow the replay, even without an embedded ID. Moving it out of the library leaves the library folder setting unchanged.
 
@@ -35,7 +37,7 @@ The app is at an early stage. You can [try a test build](#try-a-test-build) or [
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/details-light.png">
-  <img src="docs/details.png" alt="The details of a selected replay with its star, name, tags and note">
+  <img src="docs/details.png" alt="Selected replay showing the score, result, team stats and tags">
 </picture>
 
 ## Try a test build
