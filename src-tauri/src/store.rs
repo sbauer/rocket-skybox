@@ -310,9 +310,7 @@ fn annotations(db: &Connection, id: i64) -> rusqlite::Result<Annotations> {
         .prepare("SELECT tag FROM recording_tags WHERE recording = ?1")?
         .query_map([id], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
-    annotations
-        .tags
-        .sort_by_cached_key(|tag| tag.to_lowercase());
+    annotations.tags.sort_by_cached_key(|tag| without_case(tag));
     Ok(annotations)
 }
 
@@ -373,7 +371,7 @@ fn apply(db: &Connection, id: i64, edit: Edit) -> Result<(), Error> {
             params![id, limited(name, MAX_NAME)?],
         )?,
         Edit::AddTag(tag) => add_tag(db, id, tag)?,
-        Edit::RemoveTag(tag) => match same_tag(db, tag)? {
+        Edit::RemoveTag(tag) => match same_tag(db, &clean_tag(tag)?)? {
             Some(tag) => db.execute(
                 "DELETE FROM recording_tags WHERE recording = ?1 AND tag = ?2",
                 params![id, tag],
@@ -388,16 +386,19 @@ fn apply(db: &Connection, id: i64, edit: Edit) -> Result<(), Error> {
     Ok(())
 }
 
-fn add_tag(db: &Connection, id: i64, tag: &str) -> Result<usize, Error> {
-    // Line breaks and extra spaces don't show.
+/// Line breaks and extra spaces in a tag don't show, so they are not kept.
+fn clean_tag(tag: &str) -> Result<String, Error> {
     let tag = tag.split_whitespace().collect::<Vec<_>>().join(" ");
     if tag.is_empty() {
         return Err(Error::EmptyTag);
     }
-    let tag = match same_tag(db, &tag)? {
-        Some(tag) => tag,
-        None => limited(&tag, MAX_TAG)?.into(),
-    };
+    limited(&tag, MAX_TAG)?;
+    Ok(tag)
+}
+
+fn add_tag(db: &Connection, id: i64, tag: &str) -> Result<usize, Error> {
+    let tag = clean_tag(tag)?;
+    let tag = same_tag(db, &tag)?.unwrap_or(tag);
     let added = db.execute(
         "INSERT INTO recording_tags (recording, tag) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
         params![id, tag],
@@ -413,15 +414,21 @@ fn add_tag(db: &Connection, id: i64, tag: &str) -> Result<usize, Error> {
 /// Finds how a tag is written that any recording has. SQLite itself only knows upper and
 /// lower case for English letters.
 fn same_tag(db: &Connection, tag: &str) -> rusqlite::Result<Option<String>> {
-    let tag = tag.to_lowercase();
+    let tag = without_case(tag);
     let mut all = db.prepare("SELECT DISTINCT tag FROM recording_tags")?;
     for other in all.query_map([], |row| row.get::<_, String>(0))? {
         let other = other?;
-        if other.to_lowercase() == tag {
+        if without_case(&other) == tag {
             return Ok(Some(other));
         }
     }
     Ok(None)
+}
+
+/// Some letters, such as σ and ς, are only the same in upper case, and others, such as İ,
+/// only after they were in lower case.
+fn without_case(text: &str) -> String {
+    text.to_lowercase().to_uppercase()
 }
 
 fn limited(text: &str, limit: usize) -> Result<&str, Error> {
@@ -832,6 +839,11 @@ mod tests {
         assert_eq!(change("b", Edit::AddTag("B")), ["a", "B", "Émile's Clutch"]);
         assert_eq!(change("a", Edit::RemoveTag("émile's Clutch")), [""; 0]);
         assert_eq!(change("a", Edit::RemoveTag("unknown")), [""; 0]);
+        change("a", Edit::AddTag("ΣΑΣ"));
+        for same in ["σας", "σασ", " Σας\n"] {
+            assert_eq!(change("a", Edit::AddTag(same)), ["ΣΑΣ"]);
+        }
+        assert_eq!(change("a", Edit::RemoveTag(" σας\n")), [""; 0]);
         // Nobody uses it now, so it can be written in another way.
         change("b", Edit::RemoveTag("Émile's Clutch"));
         assert_eq!(
@@ -875,6 +887,16 @@ mod tests {
         let error = edit(&store, "a", Edit::AddTag("one more")).unwrap_err();
         assert!(matches!(error, Error::TooManyTags), "{error}");
         assert_eq!(saved(&store, "a"), before);
+        for tag in ["x".repeat(MAX_TAG + 1), " ".into()] {
+            assert!(edit(&store, "a", Edit::RemoveTag(&tag)).is_err());
+            assert!(edit(&store, "b", Edit::RemoveTag(&tag)).is_err());
+        }
+        assert_eq!(saved(&store, "a"), before);
+        assert_eq!(store.find("test", "b").unwrap(), None);
+        // The same as "İ", which fits, but longer.
+        let long = "i\u{307}".repeat(MAX_TAG);
+        edit(&store, "c", Edit::AddTag(&"İ".repeat(MAX_TAG))).unwrap();
+        assert!(edit(&store, "c", Edit::AddTag(&long)).is_err());
         // It has this one already.
         edit(&store, "a", Edit::AddTag("1")).unwrap();
         // A refused edit doesn't add a recording.
