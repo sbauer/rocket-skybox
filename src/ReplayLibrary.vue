@@ -250,7 +250,8 @@ async function toggleStar(row: Row) {
 
 /** Saves a tag that is still in its input. */
 function leaveInput() {
-  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  const active = document.activeElement;
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) active.blur();
 }
 
 /** Saves the last changes. Returns false if the window has to stay open for them. */
@@ -448,15 +449,23 @@ async function load(destination?: string) {
   loading.value = false;
 }
 
-function fileAction(rename: boolean) {
-  if (!details.value || loading.value || moving.value || closing) return;
+let fileTrigger: HTMLButtonElement | null = null;
+function fileAction(event: MouseEvent, rename: boolean) {
+  if (!details.value || loading.value || waitingForSaves.value || moving.value || closing) return;
   leaveInput();
+  fileTrigger = event.currentTarget instanceof HTMLButtonElement ? event.currentTarget : null;
   renaming.value = rename;
   fileName.value = details.value.file;
   fileError.value = movedTo.value = "";
   fileDialog.value?.showModal();
   if (rename) void nextTick(() => nameInput.value?.select());
   else void moveFile();
+}
+
+function restoreFileFocus() {
+  if (fileDialog.value?.open) return;
+  if (!playing) fileTrigger?.focus();
+  fileTrigger = null;
 }
 
 async function moveFile() {
@@ -796,8 +805,10 @@ function followClick(event: MouseEvent) {
         <h3>File</h3>
         <p><bdi>{{ details.file }}</bdi></p>
         <div class="file-actions">
-          <button tabindex="0" :disabled="busy || loading || waitingForSaves" @click="fileAction(true)">Rename file...</button>
-          <button tabindex="0" :disabled="busy || loading || waitingForSaves" @click="fileAction(false)">Move to folder...</button>
+          <button tabindex="0" :disabled="busy || loading" :aria-disabled="busy || loading || waitingForSaves"
+            @click="fileAction($event, true)">Rename file...</button>
+          <button tabindex="0" :disabled="busy || loading" :aria-disabled="busy || loading || waitingForSaves"
+            @click="fileAction($event, false)">Move to folder...</button>
         </div>
       </section>
     </aside>
@@ -826,7 +837,8 @@ function followClick(event: MouseEvent) {
         @click="changeFolder(chooseReplayFolder)">Choose folder...</button>
     </div>
   </dialog>
-  <dialog ref="fileDialog" class="file-dialog" aria-labelledby="file-title" @cancel="moving && $event.preventDefault()">
+  <dialog ref="fileDialog" class="file-dialog" aria-labelledby="file-title"
+    @cancel="moving && $event.preventDefault()" @close="restoreFileFocus">
     <h2 id="file-title">{{ renaming ? "Rename file" : "Move to folder" }}</h2>
     <p><bdi>{{ details?.file }}</bdi></p>
     <form @submit.prevent="moveFile">

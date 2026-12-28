@@ -1102,6 +1102,26 @@ test.each(["Final.replay.replay", "Final.REPLAY"])("opening Rename preserves %s 
   expect(calls).toHaveLength(1);
 });
 
+test("cancelling Rename or the folder picker returns focus to the invoking button", async () => {
+  const { wrapper, list, calls } = start();
+  await list([known(1)]);
+  await wrapper.get(".replay").trigger("click");
+  const rename = wrapper.get<HTMLButtonElement>(".file-actions button");
+  rename.element.focus();
+  await rename.trigger("click");
+  wrapper.get<HTMLInputElement>(".file-dialog input").element.focus();
+  await wrapper.get(".file-dialog button[type=button]").trigger("click");
+  expect(document.activeElement).toBe(rename.element);
+
+  const move = wrapper.get<HTMLButtonElement>(".file-actions button:last-child");
+  move.element.focus();
+  await move.trigger("click");
+  await flushPromises();
+  move.element.blur();
+  await calls[1]!.answer(null);
+  expect(document.activeElement).toBe(move.element);
+});
+
 test("moving waits for the focused tag and stops on a failed save", async () => {
   let fail = (_error: unknown) => {};
   const { wrapper, list, calls } = start({}, {
@@ -1133,8 +1153,12 @@ test("cancelling while a save is pending never starts the move", async () => {
   await flushPromises();
   await wrapper.get(".replay").trigger("click");
   await wrapper.get(".edits textarea").setValue("Final");
-  await wrapper.get(".file-actions button:last-child").trigger("click");
+  const move = wrapper.get<HTMLButtonElement>(".file-actions button:last-child");
+  await move.trigger("click");
   await wrapper.get(".file-dialog button[type=button]").trigger("click");
+  expect(document.activeElement).toBe(move.element);
+  await move.trigger("click");
+  expect(wrapper.find(".file-dialog[open]").exists()).toBe(false);
   finish();
   await flushPromises();
   expect(calls).toHaveLength(1);
