@@ -83,7 +83,7 @@ The chosen folder is in `settings.json` in the app's configuration folder, and r
 
 ## Stars and notes
 
-`recordings.rs` recognizes a recording by the ID in the replay or, without one, by the SHA-256 of the whole file. Never use a path, `MatchGUID`, size or time for that: they only help to notice that a file changed. The first edit adds a recording to the database, a list never does. Without an ID, a replay that something rewrites is another recording. `src/recordings.ts` documents the command that reads the edits. The window doesn't use it yet, and can't save edits.
+`recordings.rs` recognizes a recording by the ID in the replay or, without one, by the SHA-256 of the whole file. Never use a path, `MatchGUID`, size or time for that: they only help to notice that a file changed. The first edit adds a recording to the database, a list never does. Without an ID, a replay that something rewrites is another recording. `src/recordings.ts` documents the commands. The window doesn't use them yet. The limits for texts and tags are in `store.rs`, and in `recordings.ts` for the window. Change them together.
 
 `store.rs` keeps what the user adds to recordings in a SQLite database, `library.sqlite3` in the app's local data folder. This is the only copy, so the app never deletes the database or replaces it with an empty one: if it can't be opened, that is an error to show. To change the tables, add a migration to the end of `MIGRATIONS`, and never change a released one. `rusqlite` builds its own SQLite, which needs a C compiler.
 

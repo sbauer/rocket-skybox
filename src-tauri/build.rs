@@ -11,6 +11,7 @@ fn main() {
         "reset_replay_folder",
         "open_listed_replay",
         "list_edits",
+        "edit_recording",
     ]);
     tauri_build::try_build(Attributes::new().app_manifest(commands))
         .expect("the Tauri build failed");
