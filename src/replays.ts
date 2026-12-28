@@ -23,6 +23,8 @@ export interface Row {
   key: string;
   /** For `openListedReplay`. */
   path: string;
+  /** For stars and notes, if the recording can be recognized. */
+  recording: string | null;
   file: string;
   /** The map, or the file's name if the replay can't be read. */
   title: string;
@@ -80,7 +82,7 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
     const texts = [plain(title)];
     const others = { name: null, score: null, readable: false, clock: "", isoDay: "" };
     return {
-      key, path, file, title, details, players: [], rosterTruncated: false, teams: [], texts, ...others,
+      key, path, recording: null, file, title, details, players: [], rosterTruncated: false, teams: [], texts, ...others,
       played: null, day: "", time: "", winner: null, savedBy: null, savedByTeam: null,
       forfeit: false, error: replay.error, teamSize: "", duration: "", playerNames: [],
     };
@@ -148,7 +150,7 @@ export function toRow(replay: LibraryReplay, locale?: string): Row {
     isoDay: time?.toISOString().slice(0, 10) ?? "",
   };
   return {
-    key, path, file, title, name, details, players, rosterTruncated, teams, score, readable: true,
+    key, path, recording: replay.recording, file, title, name, details, players, rosterTruncated, teams, score, readable: true,
     ...searched, played: time?.getTime() ?? null, day, time: clock, winner, savedBy, savedByTeam,
     forfeit: !!replay.forfeit, error: null,
   };

@@ -32,6 +32,7 @@ const listed: LibraryReplay = {
 async function versionLine(handler: () => unknown) {
   mockIPC((command) => {
     if (command === "list_replays") return { directory: "/d", replays: [] };
+    if (command === "list_edits") return {};
     expect(command).toBe("plugin:app|version");
     return handler();
   }, { shouldMockEvents: true });
@@ -57,6 +58,7 @@ async function start(system = "macos", replays = [listed]) {
   const openings: Opening[] = [];
   mockIPC((command, payload) => {
     if (command === "list_replays") return { directory: "/d", replays };
+    if (command === "list_edits") return {};
     if (command === "replay_folder") return null;
     if (command === "plugin:app|version") return "1.2.3";
     const { loading, ...others } = payload as { loading: Channel<string> };
@@ -419,4 +421,86 @@ test("only the mounted window opens a dropped file", async () => {
   await emit("replay-dropped");
   await flushPromises();
   expect(openings).toHaveLength(1);
+});
+
+test("closes only after the last changes are saved", async () => {
+  const calls: string[] = [];
+  let save = (_error?: unknown) => {};
+  mockIPC((command, payload) => {
+    if (command === "list_replays") return { directory: "/d", replays: [{ ...listed, recording: "r:1" }] };
+    if (command === "list_edits") return {};
+    if (command === "plugin:app|version") return "1.2.3";
+    calls.push(command);
+    if (command === "plugin:window|destroy") return expect(payload).toEqual({ label: "main" });
+    expect(command).toBe("edit_recording");
+    return new Promise((resolve, reject) => {
+      save = (error) => error ? reject(error)
+        : resolve({ favorite: false, note: "", name: "", tags: ["clutch"], revision: 1 });
+    });
+  }, { shouldMockEvents: true });
+  const wrapper = mount(App, { attachTo: document.body });
+  await flushPromises();
+  await wrapper.get(".replay").trigger("click");
+  // It is not even added yet.
+  const input = wrapper.get<HTMLInputElement>(".edits input[list]");
+  input.element.focus();
+  await input.setValue("clutch");
+  expect(calls).toEqual([]);
+
+  await emit("tauri://close-requested");
+  await flushPromises();
+  expect(calls).toEqual(["edit_recording"]);
+  save({ kind: "other", message: "The disk is full" });
+  await flushPromises();
+  expect(calls).toEqual(["edit_recording"]);
+  const dialog = wrapper.get<HTMLDialogElement>("[aria-labelledby=unsaved-title]");
+  expect(dialog.element.open).toBe(true);
+  expect(dialog.text()).toContain("The disk is full");
+  await dialog.get(".buttons button").trigger("click");
+  expect(dialog.element.open).toBe(false);
+
+  await emit("tauri://close-requested");
+  await flushPromises();
+  expect(dialog.element.open).toBe(true);
+  await dialog.get(".primary").trigger("click");
+  save();
+  await flushPromises();
+  expect(calls).toEqual(["edit_recording", "edit_recording", "plugin:window|destroy"]);
+});
+
+test("closes at once without changes, and when the user gives them up", async () => {
+  const calls: string[] = [];
+  mockIPC((command) => {
+    if (command === "list_replays") return { directory: "/d", replays: [{ ...listed, recording: "r:1" }] };
+    if (command === "list_edits") return {};
+    if (command === "plugin:app|version") return "1.2.3";
+    calls.push(command);
+    if (command === "edit_recording") throw { kind: "other", message: "no" };
+  }, { shouldMockEvents: true });
+  const wrapper = mount(App, { attachTo: document.body });
+  await flushPromises();
+  await emit("tauri://close-requested");
+  await flushPromises();
+  expect(calls).toEqual(["plugin:window|destroy"]);
+  await wrapper.get("li .star").trigger("click");
+  await emit("tauri://close-requested");
+  await flushPromises();
+  expect(calls).toEqual(["plugin:window|destroy", "edit_recording"]);
+  await wrapper.get(".discard").trigger("click");
+  expect(calls.at(-1)).toBe("plugin:window|destroy");
+});
+
+test("the app waits for the window before it closes", async () => {
+  const listeners: unknown[] = [];
+  mockIPC((command, payload) => {
+    if (command === "plugin:event|listen") return listeners.push(payload);
+    if (command === "list_replays") return { directory: "/d", replays: [] };
+    if (command === "list_edits") return {};
+  });
+  mount(App);
+  await flushPromises();
+  // Tauri ignores a listener for any target when it decides this.
+  expect(listeners).toContainEqual(expect.objectContaining({
+    event: "tauri://close-requested", target: { kind: "Window", label: "main" },
+  }));
 });

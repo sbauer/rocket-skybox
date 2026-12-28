@@ -56,6 +56,13 @@ onMounted(() =>
     if (mounted) void openFile("open_dropped_replay");
   }),
 );
+// With this listener, the window only closes when it is told to. Before that, the last
+// changes to stars and notes have to be saved. Without the target, Tauri doesn't wait.
+onMounted(() =>
+  listen("tauri://close-requested", async () => {
+    if (mounted && (await library.value?.mayClose()) !== false) await closeWindow();
+  }, { target: { kind: "Window", label: "main" } }),
+);
 onMounted(async () => {
   try {
     version.value = `Version ${await getVersion()}`;
@@ -63,6 +70,10 @@ onMounted(async () => {
     version.value = `The version could not be read: ${error}`;
   }
 });
+
+function closeWindow() {
+  return invoke("plugin:window|destroy", { label: "main" });
+}
 
 /** The shortcut can come from the match page, so don't use anything else it sends. */
 function onMessage({ data, source }: MessageEvent) {
@@ -151,7 +162,7 @@ function showMatch(name: string, key: string | null) {
 /** The keys of the match only work while it has the focus. */
 function focusMatch() {
   // Someone who is typing a search would control the match instead.
-  if (!(document.activeElement instanceof HTMLInputElement)) frame.value?.focus();
+  if (!document.activeElement?.matches("input, textarea")) frame.value?.focus();
 }
 </script>
 
@@ -163,6 +174,7 @@ function focusMatch() {
     :playing="playing"
     :hidden="playing && listHidden"
     @open="openListed"
+    @close="closeWindow"
   >
     <template #navigation>
       <span class="brand">Rocket Skybox</span>

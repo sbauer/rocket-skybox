@@ -8,13 +8,42 @@ mod rocket;
 mod sha256;
 mod store;
 
+#[cfg(target_os = "macos")]
+use tauri::Manager as _;
 use tauri::{DragDropEvent, WindowEvent};
 use tauri_plugin_window_state::StateFlags;
 
 fn main() {
-    set_up(tauri::Builder::default())
+    let builder = set_up(tauri::Builder::default());
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(mac_menu).on_menu_event(|app, event| {
+        if event.id() == QUIT {
+            for window in app.webview_windows().values() {
+                let _ = window.close();
+            }
+        }
+    });
+    builder
         .run(context())
         .expect("Rocket Skybox could not start");
+}
+
+#[cfg(target_os = "macos")]
+const QUIT: &str = "quit";
+
+/// Tauri's own menu, except that Cmd+Q closes the window. Otherwise it would end the app
+/// at once, before the window can save the last changes.
+#[cfg(target_os = "macos")]
+fn mac_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>> {
+    use tauri::menu::{Menu, MenuItem};
+    let menu = Menu::default(app)?;
+    if let Some(first) = menu.items()?.first().and_then(|item| item.as_submenu()) {
+        let last = first.items()?.len().saturating_sub(1);
+        first.remove_at(last)?;
+        let text = format!("Quit {}", app.package_info().name);
+        first.append(&MenuItem::with_id(app, QUIT, text, true, Some("Cmd+Q"))?)?;
+    }
+    Ok(menu)
 }
 
 /// Adds everything the window can use. `capabilities/main.json` says what of it is allowed.

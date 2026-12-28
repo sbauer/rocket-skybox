@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from "vue";
+import { sameTag, useEdits, type EditView } from "./edits";
 import Icon from "./Icon.vue";
+import ReplayEdits from "./ReplayEdits.vue";
 import { chooseReplayFolder, listReplays, replayFolder, resetReplayFolder, type Library } from "./library";
 import {
   loadViewer,
@@ -22,7 +24,7 @@ const { current = null, busy, playing = false, hidden = false } = defineProps<{
   playing?: boolean;
   hidden?: boolean;
 }>();
-const emit = defineEmits<{ open: [replay: Row] }>();
+const emit = defineEmits<{ open: [replay: Row]; close: [] }>();
 
 const library = shallowRef<Library | null>(null);
 const problem = shallowRef<Problem | null>(null);
@@ -40,6 +42,9 @@ const viewer = ref(initialViewer.id);
 const viewerLabel = ref(initialViewer.label);
 const teammate = ref("");
 const recordsOpen = ref(false);
+const favorites = ref(false);
+const tag = ref("");
+const edits = useEdits();
 const layout = ref("Sessions");
 const oldest = ref(false);
 const selected = ref<string | null>(null);
@@ -47,6 +52,7 @@ const focused = ref<string | null>(null);
 const settings = useTemplateRef("settings");
 const filters = useTemplateRef("filters");
 const recordsDialog = useTemplateRef("recordsDialog");
+const unsaved = useTemplateRef("unsaved");
 const recordsButton = useTemplateRef("recordsButton");
 const teammateChip = useTemplateRef("teammateChip");
 const settingsButton = useTemplateRef("settingsButton");
@@ -68,14 +74,36 @@ const views = computed(() => {
 });
 const modes = computed(() => new Set(rows.value.map((row) => row.details[1]).filter(Boolean)));
 const sizes = computed(() => new Set(rows.value.map((row) => row.teamSize).filter(Boolean)));
-const active = computed(() => [mode.value, size.value, result.value].filter(Boolean));
+const tags = computed(() => {
+  const all = new Set(rows.value.flatMap((row) => edits.mark(row.recording).tags));
+  return [...all].sort((a, b) => a.localeCompare(b));
+});
+const active = computed(() =>
+  [mode.value, size.value, result.value, favorites.value, tag.value].filter(Boolean));
+
+// The selected replay is found by its stars and notes from before they are edited.
+// Otherwise it could disappear while someone is typing.
+const kept = shallowRef<{ key: string; view: EditView } | null>(null);
+watch([selected, query, favorites, tag, edits.unlisted, library], () => {
+  const row = rows.value.find(({ key }) => key === selected.value);
+  kept.value = row ? { key: row.key, view: edits.view(row.recording) } : null;
+});
+function searched(row: Row): EditView {
+  return kept.value?.key === row.key ? kept.value.view : edits.view(row.recording);
+}
 const filtered = computed(() =>
   search(
     rows.value,
     query.value,
     undefined,
-    (row) => rowView(row).label || (row.readable ? "Unknown" : ""),
+    (row) => {
+      const { name, tags, note } = searched(row);
+      return [rowView(row).label || (row.readable ? "Unknown" : ""), name, ...tags, note]
+        .join(" ").replace(/[^\p{L}\p{N}\p{M}]+/gu, " ");
+    },
   ).filter((row) => {
+    if (favorites.value && !searched(row).favorite) return false;
+    if (tag.value && !searched(row).tags.some((other) => sameTag(other, tag.value))) return false;
     if (mode.value && row.details[1] !== mode.value) return false;
     if (size.value && row.teamSize !== size.value) return false;
     if (!result.value) return true;
@@ -161,7 +189,8 @@ function sessionLabel(group: Row[]) {
 }
 
 function clear() {
-  query.value = mode.value = size.value = teammate.value = "";
+  query.value = mode.value = size.value = teammate.value = tag.value = "";
+  favorites.value = false;
   result.value = "";
 }
 
@@ -171,6 +200,47 @@ async function showRecord(id: string) {
   recordsDialog.value?.close();
   await nextTick();
   (id ? teammateChip.value : recordsButton.value ?? input.value)?.focus();
+}
+
+/** The user's own name for it, or else the map. */
+function titleOf(row: Row): string {
+  return edits.mark(row.recording).name.trim() || row.title;
+}
+
+function starLabel(row: Row): string {
+  const { state, error, saving } = edits.mark(row.recording);
+  if (state === "loading") return "Loading stars...";
+  if (state === "unavailable") return `Stars are not available: ${error}`;
+  return error ? `Not saved: ${error}` : saving ? "Saving..." : "Favorite";
+}
+
+async function toggleStar(row: Row) {
+  edits.edit(row.recording, { favorite: !edits.mark(row.recording).favorite });
+  await nextTick();
+  // With the favorites filter, the row can be gone now.
+  if (document.activeElement === document.body) {
+    (list.value?.querySelector<HTMLButtonElement>('[tabindex="0"]') ?? input.value)?.focus();
+  }
+}
+
+/** Saves the last changes. Returns false if the window has to stay open for them. */
+async function mayClose(): Promise<boolean> {
+  // A tag can still be in its input.
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // The app itself waits 5 seconds for a database that is in use.
+  const late = new Promise<boolean>((resolve) => { timer = setTimeout(resolve, 7000, false); });
+  const done = await Promise.race([edits.idle().then(() => true), late]);
+  clearTimeout(timer);
+  if (done && !edits.problems.value.length) return true;
+  if (!unsaved.value?.open) unsaved.value?.showModal();
+  return false;
+}
+
+async function retryAndClose() {
+  edits.retry();
+  unsaved.value?.close();
+  if (await mayClose()) emit("close");
 }
 
 const tabStop = computed(() => {
@@ -183,7 +253,8 @@ function groupState(group: { rows: Row[]; total: number; record: string }) {
   const currentKey = marked.value;
   const tabKey = tabStop.value;
   return [group, viewer.value, cards.value, playing, busy,
-    group.rows.find((row) => row.key === currentKey), group.rows.find((row) => row.key === tabKey)];
+    group.rows.find((row) => row.key === currentKey), group.rows.find((row) => row.key === tabKey),
+    ...group.rows.map((row) => edits.mark(row.recording))];
 }
 
 function restoreFocus() {
@@ -196,15 +267,18 @@ function closeDialogs() {
   settings.value?.close();
   filters.value?.close();
   recordsDialog.value?.close();
+  unsaved.value?.close();
 }
-defineExpose({ restoreFocus, closeDialogs });
+defineExpose({ restoreFocus, closeDialogs, mayClose });
 
 function moveFocus(event: KeyboardEvent) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-  const buttons = [...(list.value?.querySelectorAll("button") ?? [])];
-  const at = buttons.findIndex((button) => button === event.target);
+  const buttons = [...(list.value?.querySelectorAll<HTMLButtonElement>(".replay") ?? [])];
+  // The star is beside the button of its row.
+  const at = buttons.findIndex((button) => button.parentElement?.contains(event.target as Node));
   if (at < 0) return;
   if (event.key === "Enter") {
+    if (event.target !== buttons[at]) return;
     event.preventDefault();
     if (!event.repeat) select(ordered.value[at]!, true);
     return;
@@ -246,14 +320,15 @@ function moveFocus(event: KeyboardEvent) {
 
 function shortcut(event: KeyboardEvent) {
   if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || hidden ||
-      settings.value?.open || filters.value?.open || recordsDialog.value?.open || event.target === input.value) return;
+      settings.value?.open || filters.value?.open || recordsDialog.value?.open || unsaved.value?.open ||
+      (event.target as HTMLElement).matches?.("input, textarea")) return;
   event.preventDefault();
   input.value?.focus();
 }
 onMounted(() => addEventListener("keydown", shortcut));
 onUnmounted(() => removeEventListener("keydown", shortcut));
 
-watch([query, mode, size, result, teammate, oldest, layout], () => {
+watch([query, mode, size, result, teammate, favorites, tag, oldest, layout], () => {
   if (list.value) list.value.scrollTop = 0;
 }, { flush: "post" });
 
@@ -274,6 +349,7 @@ async function load() {
     const restore = list.value?.contains(document.activeElement);
     library.value = newLibrary;
     problem.value = null;
+    void edits.load();
     if (!rows.value.some((row) => row.key === selected.value)) selected.value = null;
     if (restore) void nextTick(() => {
       if (document.activeElement === document.body) {
@@ -369,7 +445,7 @@ function followClick(event: MouseEvent) {
     <label v-show="!hidden" class="search">
       <Icon name="search" />
       <input ref="input" v-model="query" type="search" placeholder="Search maps, players, replays…"
-        aria-label="Search by replay, player, map, date, mode, size, length or result"
+        aria-label="Search by replay, player, map, date, mode, size, length, result, tag or note"
         autocomplete="off" spellcheck="false" />
       <kbd>/</kbd>
     </label>
@@ -389,6 +465,8 @@ function followClick(event: MouseEvent) {
               <Icon :name="view === 'Table' ? 'table' : 'sessions'" />{{ view }}
             </button>
           </div>
+          <button tabindex="0" class="star" aria-label="Favorites only" title="Favorites only"
+            :aria-pressed="favorites" @click="favorites = !favorites"><Icon name="star" :solid="favorites" /></button>
           <button tabindex="0" class="filter" @click="filters?.showModal()">
             <Icon name="filter" /> Filters {{ active.length || "" }}
           </button>
@@ -428,10 +506,22 @@ function followClick(event: MouseEvent) {
           :aria-label="`Remove filter: decided games with ${teammateLabel}`" @click="showRecord('')">
           With <bdi>{{ teammateLabel }}</bdi> · decided games <Icon name="close" />
         </button>
+        <button v-if="favorites" tabindex="0" @click="favorites = false">Favorites<Icon name="close" /></button>
+        <button v-if="tag" tabindex="0" @click="tag = ''">Tag: <bdi>{{ tag }}</bdi><Icon name="close" /></button>
         <button v-if="mode" tabindex="0" @click="mode = ''"><bdi>{{ mode }}</bdi><Icon name="close" /></button>
         <button v-if="size" tabindex="0" @click="size = ''">{{ size }}<Icon name="close" /></button>
         <button v-if="result" tabindex="0" @click="result = ''">Result: {{ result }}<Icon name="close" /></button>
         <button tabindex="0" @click="clear">Clear all</button>
+      </div>
+      <div v-if="edits.problems.value.length" class="notice" role="alert">
+        <p>Changes to {{ edits.problems.value.length === 1 ? "1 replay" : `${edits.problems.value.length} replays` }}
+          are not saved. {{ edits.problems.value[0] }}</p>
+        <button tabindex="0" @click="edits.retry()">Try again</button>
+        <button tabindex="0" @click="edits.discard()">Discard</button>
+      </div>
+      <div v-else-if="rows.length && edits.unlisted.value.state === 'unavailable'" class="notice" role="alert">
+        <p>Stars and notes are not available. {{ edits.unlisted.value.error }}</p>
+        <button tabindex="0" @click="edits.load()">Try again</button>
       </div>
       <ul v-if="found.length" ref="list" :class="{ cards, table: !cards && !playing }"
         role="list" @keydown="moveFocus">
@@ -461,8 +551,9 @@ function followClick(event: MouseEvent) {
               @focus="focused = row.key" @click="clickRow(row, $event)">
               <span class="date"><strong>{{ row.day }}</strong><small>{{ row.time }}</small></span>
               <span class="map">
-                <strong class="title"><bdi>{{ row.title }}</bdi></strong>
+                <strong class="title"><bdi>{{ titleOf(row) }}</bdi></strong>
                 <small>
+                  <template v-if="titleOf(row) !== row.title"><bdi>{{ row.title }}</bdi> · </template>
                   <bdi>{{ row.readable ? row.details[1] : row.details[0] }}</bdi>
                   {{ row.teamSize }}<template v-if="row.name && (row.details[1] || row.teamSize)"> · </template>
                   <bdi v-if="row.name">{{ row.name }}</bdi>
@@ -492,6 +583,13 @@ function followClick(event: MouseEvent) {
               </span>
               <span class="duration">{{ row.duration ? `~${row.duration}` : "—" }}</span>
             </button>
+            <button v-if="row.recording && !playing" class="star" :tabindex="row.key === tabStop ? 0 : -1"
+              :class="{ failed: edits.mark(row.recording).error }" :title="starLabel(row)"
+              :aria-label="`${starLabel(row)}: ${titleOf(row)}`"
+              :aria-pressed="edits.mark(row.recording).favorite" :aria-busy="edits.mark(row.recording).saving"
+              :aria-disabled="edits.mark(row.recording).state !== 'ready'" @click="toggleStar(row)">
+              <Icon name="star" :solid="edits.mark(row.recording).favorite" />
+            </button>
           </li>
         </template>
       </ul>
@@ -507,8 +605,11 @@ function followClick(event: MouseEvent) {
         <button tabindex="0" @click="openSettings">Open Settings</button>
       </div>
       <div v-else-if="library" class="message">
-        <h2>Nothing found</h2>
-        <p v-if="!viewer && (result === 'Win' || result === 'Loss')">
+        <h2>{{ (favorites || tag) && edits.unlisted.value.state === "loading" ? "Loading stars and tags..." : "Nothing found" }}</h2>
+        <p v-if="(favorites || tag) && edits.unlisted.value.state === 'unavailable'">
+          Stars and tags are not available, so Skybox can't filter by them.
+        </p>
+        <p v-else-if="!viewer && (result === 'Win' || result === 'Loss')">
           Choose a player under Viewing as to filter by wins or losses.
         </p>
         <p v-else>No replay matches this search and filters.</p>
@@ -526,7 +627,15 @@ function followClick(event: MouseEvent) {
       <button class="close" tabindex="0" aria-label="Close details" @click="selected = null; restoreFocus()">
         <Icon name="close" />
       </button>
-      <h2><bdi>{{ details.title }}</bdi></h2>
+      <button v-if="details.recording" class="star" tabindex="0" :title="starLabel(details)"
+        :class="{ failed: edits.mark(details.recording).error }"
+        :aria-label="`${starLabel(details)}: ${titleOf(details)}`"
+        :aria-pressed="edits.mark(details.recording).favorite" :aria-busy="edits.mark(details.recording).saving"
+        :aria-disabled="edits.mark(details.recording).state !== 'ready'" @click="toggleStar(details)">
+        <Icon name="star" :solid="edits.mark(details.recording).favorite" />
+      </button>
+      <h2><bdi>{{ titleOf(details) }}</bdi></h2>
+      <p v-if="titleOf(details) !== details.title"><bdi>{{ details.title }}</bdi></p>
       <p v-if="details.name"><bdi>{{ details.name }}</bdi></p>
       <p>{{ details.details.join(" · ") }}</p>
       <p v-if="details.error">{{ details.error }}</p>
@@ -538,6 +647,8 @@ function followClick(event: MouseEvent) {
       <button class="primary" tabindex="0" :disabled="busy || !details.readable" @click="select(details, true)">
         <Icon name="play" /> Play replay
       </button>
+      <ReplayEdits v-if="details.readable" :key="details.recording ?? ''" :edits="edits"
+        :recording="details.recording" :name="details.title" :known="tags" />
       <section v-for="team in details.teams" :key="team.label">
         <h3>{{ team.label }}</h3>
         <p v-for="(player, i) in team.players" :key="i">
@@ -592,6 +703,17 @@ function followClick(event: MouseEvent) {
       <p v-if="!records.length">No teammate results for this player and these filters.</p>
     </div>
   </dialog>
+  <dialog ref="unsaved" aria-labelledby="unsaved-title">
+    <h2 id="unsaved-title">Some changes are not saved</h2>
+    <p v-if="edits.problems.value.length" class="error">{{ edits.problems.value[0] }}</p>
+    <p v-else>Skybox is still saving your last changes.</p>
+    <p>If you close Skybox now, these changes are lost.</p>
+    <div class="buttons">
+      <button tabindex="0" @click="unsaved?.close()">Keep open</button>
+      <button tabindex="0" class="discard" @click="unsaved?.close(); emit('close')">Close anyway</button>
+      <button tabindex="0" class="primary" @click="retryAndClose">Try again</button>
+    </div>
+  </dialog>
   <dialog ref="filters" aria-labelledby="filters-title">
     <h2 id="filters-title">Filters</h2>
     <label>Mode<select v-model="mode"><option value="">Any</option>
@@ -604,6 +726,13 @@ function followClick(event: MouseEvent) {
       <option value="Win">Win</option>
       <option value="Loss">Loss</option>
       <option value="Unknown">Unknown</option>
+    </select></label>
+    <label>Favorites<select v-model="favorites" aria-label="Favorites"><option :value="false">Any</option>
+      <option :value="true">Favorites only</option>
+    </select></label>
+    <label v-if="tags.length || tag">Tag<select v-model="tag" aria-label="Tag"><option value="">Any</option>
+      <option v-if="tag && !tags.includes(tag)" :value="tag">{{ tag }}</option>
+      <option v-for="item in tags" :key="item" :value="item">{{ item }}</option>
     </select></label>
     <p v-if="!viewer && (result === 'Win' || result === 'Loss')">
       Choose a player under Viewing as to match wins or losses.

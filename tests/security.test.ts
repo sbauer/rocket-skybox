@@ -34,6 +34,8 @@ test("the window has only the permissions the app uses", () => {
     "core:app:allow-version",
     // To hear about a dropped file. The command that opens it takes no path.
     "core:event:allow-listen",
+    // After the last changes to stars and notes are saved.
+    "core:window:allow-destroy",
     "allow-open-replay",
     "allow-open-dropped-replay",
     // These take no folder, and no path that is not in the library's list.

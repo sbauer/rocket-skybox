@@ -16,6 +16,8 @@ Search by map, date, mode, replay name or player. When recorded, the list also s
 
 Choose a specific player and open **Teammate records** to see wins and losses together within the current search and filters. Select a teammate to show just the games counted, not games against them or games with an unknown result. The filter stays on across Sessions, Table and playback. Remove it with the **With** button or change players.
 
+Use the star on a replay to mark it as a favorite. In its details you can also give it a name, tags and a note. Changes are saved as you type, and the search finds them. The star next to **Filters** shows only favorites, and **Filters** can also show one tag. Skybox keeps all of this in its own data folder on your computer, never in the replay files. A replay with an ID keeps its star and notes when the file is moved or renamed.
+
 Select a replay to see its details, then choose **Play replay**. Double-click or press Enter to play directly. You can also open any `.replay` file with **Open replay...** or by dragging it onto the window. Press `V` or the **3D** button to switch between 2D and 3D, the space bar to pause, and the arrow keys to go back or forward 5 seconds. Hold the pointer over a control to see its key.
 
 During playback, **Hide list**, or `Ctrl+B` (`Cmd+B` on macOS), gives the match the whole width. Press `Esc` or choose **Library** to return to browsing. The app remembers the window size and position and whether the playback list is hidden.
@@ -25,6 +27,11 @@ The app is at an early stage. You can [try a test build](#try-a-test-build) or [
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/window-light.png">
   <img src="docs/window.png" alt="The Rocket Skybox library at launch, with replay cards grouped by session">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/details-light.png">
+  <img src="docs/details.png" alt="The details of a selected replay with its star, name, tags and note">
 </picture>
 
 ## Try a test build

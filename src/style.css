@@ -13,6 +13,7 @@
   --win: #087354;
   --loss: #b1364c;
   --orange: #b55110;
+  --star: #9a6700;
   --pad: clamp(14px, 1.8vw, 28px);
 }
 
@@ -29,6 +30,7 @@
     --win: #68dfb6;
     --loss: #ff899c;
     --orange: #ffaf6a;
+    --star: #f5c451;
   }
 }
 
@@ -37,7 +39,7 @@ body, h1, h2, h3, p, ul { margin: 0 }
 body { color: var(--ink); background: var(--panel) }
 #app, .library { display: flex; flex-direction: column }
 #app { height: 100vh }
-button, select, input, .search {
+button, select, input, textarea, .search {
   min-width: 0;
   padding: 7px 11px;
   border: 1px solid var(--line);
@@ -115,6 +117,14 @@ h1 small { background: var(--hover); padding: 3px 8px; font-weight: 650; letter-
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.star[aria-pressed="true"] { color: var(--star) }
+.star[aria-busy="true"] { opacity: .55 }
+.star.failed { color: var(--loss) }
+li .star, aside .star { border: 0; background: none; color: var(--quiet); padding: 5px; min-height: 0 }
+li .star { position: absolute; top: 50%; right: 10px; transform: translateY(-50%) }
+li .star:hover, aside .star:hover { background: var(--hover) }
+.notice { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 var(--pad) 10px; padding: 8px 12px; border: 1px solid var(--loss); border-radius: 8px }
+.notice p { flex: 1 1 220px; min-width: 0; max-height: 60px; overflow: auto; overflow-wrap: anywhere; font-size: 13px }
 footer { display: flex; gap: 10px; padding: 5px var(--pad); min-height: 27px; border-top: 1px solid var(--line) }
 ul { list-style: none; flex: 1; padding: 0; overflow: auto; border-top: 1px solid var(--line) }
 li { position: relative; min-width: 0 }
@@ -147,6 +157,7 @@ li { position: relative; min-width: 0 }
   letter-spacing: .065em;
   font-weight: 650;
 }
+.table .fields { padding-right: 48px }
 .table button { scroll-margin-top: 36px }
 /* Opening details resizes every row. Skip offscreen contents, not the
    buttons themselves: they must stay available for focus and hit testing. */
@@ -195,6 +206,8 @@ li { position: relative; min-width: 0 }
 .cards .date { grid-area: date }
 .cards .date strong, .cards .roster { display: none }
 .cards .duration { grid-area: duration; color: var(--quiet); font-size: 12px; text-align: right; padding: 0 }
+.cards li .star { top: 6px; right: 8px; transform: none }
+.cards li:has(.star) .duration { padding-right: 24px }
 .cards .result { grid-area: result }
 .cards .map { grid-area: map }
 .cards .map strong { font-size: 16px; letter-spacing: -.03em }
@@ -206,6 +219,9 @@ li { position: relative; min-width: 0 }
   grid-template-areas: "map duration result score";
   column-gap: 10px;
 }
+.cards .single .star { top: 50%; transform: translateY(-50%) }
+.cards .single:has(.star) .replay { padding-right: 46px }
+.cards .single:has(.star) .duration { padding-right: 0 }
 .cards .single .date { display: none }
 .cards .single .duration { text-align: left }
 @container (max-width: 768px) {
@@ -224,8 +240,18 @@ li { position: relative; min-width: 0 }
 aside, dialog { overflow: auto; overflow-wrap: anywhere; padding: 20px var(--pad) }
 aside { width: clamp(328px, 29vw, 428px); border-left: 1px solid var(--line) }
 aside .close, dialog .close { float: right; padding: 5px; border: 0 }
+aside .star { float: right }
 aside p, dialog p { color: var(--quiet); margin: 8px 0; font-size: 13px }
 aside .primary { width: 100% }
+.edits h3 { display: flex; justify-content: space-between; align-items: baseline }
+.edits label { display: grid; gap: 4px; margin-top: 10px; color: var(--quiet); font-size: 12px }
+.edits input, .edits textarea { width: 100%; color: var(--ink); background: var(--bg); font-size: 14px }
+.edits textarea { resize: vertical; min-height: 64px }
+.edits .error { color: var(--loss) }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; border: 0; overflow: visible }
+.tags li { display: flex; align-items: center; max-width: 100%; padding-left: 9px; border-radius: 8px; background: var(--current); color: var(--accent); font-size: 12px }
+.tags bdi { overflow: hidden; text-overflow: ellipsis }
+.tags button { min-height: 26px; padding: 4px 6px; border: 0; background: none }
 aside section, aside .saved-by, dialog h3 { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px }
 .stadium {
   display: flex;

@@ -1,0 +1,283 @@
+// Saves stars, notes, names and tags while they are edited. Only what the app has confirmed
+// counts as saved, and a text that could not be saved stays until the user decides.
+import { computed, shallowReactive, shallowRef } from "vue";
+import {
+  editRecording,
+  listEdits,
+  type Edit,
+  type RecordingError,
+  type SavedEdits,
+} from "./recordings";
+
+/** What the window shows for a recording. It is replaced, never changed. */
+export interface EditView {
+  /**
+   * With `loading` and `unavailable`, it is not known what is saved. With `none`, the
+   * recording can't be recognized, so nothing can be saved for it.
+   */
+  state: "ready" | "loading" | "unavailable" | "none";
+  /** With changes that are not saved yet. A star or tag that failed is as it was before. */
+  favorite: boolean;
+  name: string;
+  note: string;
+  tags: string[];
+  saving: boolean;
+  /** Whether something was saved since the start, and nothing is waiting. */
+  saved: boolean;
+  /** Why it is unavailable, or why a change was not saved. */
+  error: string;
+}
+
+/**
+ * What a row of the list shows. It stays the same object while only the note changes, so
+ * that typing doesn't draw thousands of rows again.
+ */
+export interface Mark extends Pick<EditView, "state" | "favorite" | "name" | "tags" | "error"> {
+  /** Whether the star is being saved. */
+  saving: boolean;
+}
+
+/** A change that is not saved yet. */
+interface Pending {
+  change: Edit;
+  /** Why it failed. Then it waits for the user. */
+  error: string | null;
+}
+
+interface Entry {
+  /** What the app confirmed last, or null if that is not known. */
+  confirmed: SavedEdits | null;
+  /** By what they change, so that only the last text is saved. */
+  pending: Map<string, Pending>;
+  current: Edit | null;
+  running: Promise<void> | null;
+  savedNow: boolean;
+  /** Why the app could not say what is saved. */
+  unavailable: string;
+}
+
+const NOTHING: SavedEdits = { favorite: false, note: "", name: "", tags: [], revision: 0 };
+const EMPTY: EditView = {
+  state: "ready", favorite: false, name: "", note: "", tags: [], saving: false, saved: false, error: "",
+};
+const NONE: EditView = { ...EMPTY, state: "none" };
+const LOADING: EditView = { ...EMPTY, state: "loading" };
+
+export function useEdits() {
+  const entries = new Map<string, Entry>();
+  const views = shallowReactive(new Map<string, EditView>());
+  const marks = shallowReactive(new Map<string, Mark>());
+  /** For recordings without an entry. */
+  const others = shallowRef(LOADING);
+  /** Recordings that were saved while a list was read, which can be older than that. */
+  const newer = new Set<string>();
+  let loads = 0;
+
+  function view(key: string | null): EditView {
+    return key === null ? NONE : (views.get(key) ?? others.value);
+  }
+
+  function mark(key: string | null): Mark {
+    return key === null ? NONE : (marks.get(key) ?? others.value);
+  }
+
+  function publish(key: string, entry: Entry) {
+    const view = show(entry);
+    views.set(key, view);
+    const { state, favorite, name, tags, error } = view;
+    const star = entry.pending.get("favorite");
+    const saving = star?.error === null || (entry.current !== null && "favorite" in entry.current);
+    const next = { state, favorite, name, tags, error, saving };
+    if (JSON.stringify(next) !== JSON.stringify(marks.get(key))) marks.set(key, next);
+  }
+
+  /** Reads what is saved for the current list. Call it after every new list. */
+  async function load() {
+    const number = ++loads;
+    others.value = LOADING;
+    // A file without an ID has a new key now. What is saved with the old one must be
+    // on the disk before this reads it.
+    await idle();
+    if (number !== loads) return;
+    newer.clear();
+    let result: Awaited<ReturnType<typeof listEdits>>;
+    try {
+      result = await listEdits();
+    } catch (error) {
+      // After `outdated`, a newer list calls this again.
+      if (number !== loads || (error as RecordingError | null)?.kind === "outdated") return;
+      const message = explain(error);
+      others.value = { ...EMPTY, state: "unavailable", error: message };
+      for (const [key, entry] of entries) {
+        if (newer.has(key)) continue;
+        entry.confirmed = null;
+        entry.unavailable = message;
+        publish(key, entry);
+      }
+      return;
+    }
+    if (number !== loads) return;
+    for (const [key, entry] of entries) {
+      if (key in result || newer.has(key)) continue;
+      if (entry.pending.size || entry.current) {
+        entry.confirmed = NOTHING;
+        entry.unavailable = "";
+        publish(key, entry);
+      } else {
+        entries.delete(key);
+        views.delete(key);
+        marks.delete(key);
+      }
+    }
+    for (const [key, found] of Object.entries(result)) {
+      if (newer.has(key)) continue;
+      const entry = entries.get(key) ?? add(key);
+      entry.confirmed = "error" in found ? null : found;
+      entry.unavailable = "error" in found ? found.error : "";
+      publish(key, entry);
+    }
+    others.value = EMPTY;
+  }
+
+  function add(key: string): Entry {
+    const entry: Entry = {
+      confirmed: NOTHING, pending: new Map(), current: null, running: null, savedNow: false, unavailable: "",
+    };
+    entries.set(key, entry);
+    return entry;
+  }
+
+  /** Shows the change at once, and starts to save it. */
+  function edit(key: string | null, change: Edit) {
+    if (key === null || view(key).state !== "ready") return;
+    const entry = entries.get(key) ?? add(key);
+    const slot = slotOf(change);
+    // To the end, so that changes are saved in the order in which they were made.
+    entry.pending.delete(slot);
+    entry.pending.set(slot, { change, error: null });
+    save(key, entry);
+  }
+
+  function save(key: string, entry: Entry) {
+    entry.running ??= run(key, entry);
+    publish(key, entry);
+  }
+
+  /** One at a time, because the app can save two at once in any order. */
+  async function run(key: string, entry: Entry) {
+    for (;;) {
+      const next = [...entry.pending].find(([, { error }]) => error === null);
+      if (next === undefined) {
+        // At once, so that an edit right after this starts to save again.
+        entry.running = null;
+        return;
+      }
+      const [slot, { change }] = next;
+      entry.pending.delete(slot);
+      entry.current = change;
+      publish(key, entry);
+      try {
+        entry.confirmed = await editRecording(key, change);
+        entry.unavailable = "";
+        entry.savedNow = true;
+        newer.add(key);
+      } catch (error) {
+        // A newer change of the same thing is tried instead.
+        if (!entry.pending.has(slot)) entry.pending.set(slot, { change, error: explain(error) });
+      }
+      entry.current = null;
+      publish(key, entry);
+    }
+  }
+
+  function failed(only?: string | null) {
+    return [...entries].filter(
+      ([key, { pending }]) =>
+        (only === undefined || key === only) && [...pending.values()].some(({ error }) => error !== null),
+    );
+  }
+
+  /** Tries again what failed, for one recording or for all. */
+  function retry(only?: string | null) {
+    for (const [key, entry] of failed(only)) {
+      for (const [slot, { change }] of entry.pending) entry.pending.set(slot, { change, error: null });
+      save(key, entry);
+    }
+  }
+
+  /** Gives up what failed. What was saved before stays. */
+  function discard() {
+    for (const [key, entry] of failed()) {
+      for (const [slot, { error }] of entry.pending) if (error !== null) entry.pending.delete(slot);
+      publish(key, entry);
+    }
+  }
+
+  /** Waits until nothing is being saved. What failed can still be there. */
+  async function idle() {
+    for (;;) {
+      const running = [...entries.values()].flatMap(({ running }) => running ?? []);
+      if (!running.length) return;
+      await Promise.all(running);
+    }
+  }
+
+  /** What could not be saved, also for replays that are not in the list anymore. */
+  const problems = computed(() =>
+    [...marks.values()].filter(({ state, error }) => state === "ready" && error).map(({ error }) => error),
+  );
+
+  return { view, mark, load, edit, retry, discard, idle, problems, unlisted: others };
+}
+
+export type Edits = ReturnType<typeof useEdits>;
+
+function show(entry: Entry): EditView {
+  const { confirmed, pending, current, savedNow, unavailable } = entry;
+  const failure = [...pending.values()].find(({ error }) => error !== null)?.error ?? "";
+  if (confirmed === null && !pending.size && !current) {
+    return { ...EMPTY, state: "unavailable", error: unavailable };
+  }
+  const { favorite, name, note, tags } = confirmed ?? NOTHING;
+  const view = { favorite, name, note, tags: [...tags] };
+  const waiting = [...pending.values()];
+  if (current) apply(view, current);
+  for (const { change, error } of waiting) {
+    // A text is the user's work, so it stays. A star or tag shows what is really saved.
+    if (error === null || "note" in change || "name" in change) apply(view, change);
+  }
+  const saving = current !== null || waiting.some(({ error }) => error === null);
+  return { ...view, state: "ready", saving, saved: savedNow && !saving && !failure, error: failure };
+}
+
+function apply(view: Pick<EditView, "favorite" | "name" | "note" | "tags">, change: Edit) {
+  if ("favorite" in change) view.favorite = change.favorite;
+  else if ("name" in change) view.name = change.name;
+  else if ("note" in change) view.note = change.note;
+  else {
+    const tag = "addTag" in change ? change.addTag : change.removeTag;
+    const at = view.tags.findIndex((other) => sameTag(other, tag));
+    if ("removeTag" in change) {
+      if (at >= 0) view.tags.splice(at, 1);
+    } else if (at < 0) view.tags.push(tag);
+  }
+}
+
+function slotOf(change: Edit): string {
+  if ("addTag" in change) return `tag ${withoutCase(change.addTag)}`;
+  if ("removeTag" in change) return `tag ${withoutCase(change.removeTag)}`;
+  return Object.keys(change)[0]!;
+}
+
+export function sameTag(a: string, b: string): boolean {
+  return withoutCase(a) === withoutCase(b);
+}
+
+/** As the app compares tags. */
+function withoutCase(tag: string): string {
+  return tag.toLowerCase().toUpperCase();
+}
+
+function explain(error: unknown): string {
+  return (error as RecordingError | null)?.message ?? String(error);
+}
