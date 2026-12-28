@@ -157,11 +157,19 @@ li { position: relative; min-width: 0 }
   letter-spacing: .065em;
   font-weight: 650;
 }
+.row-cell { height: 100% }
+.headings [aria-sort] {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding-right: 0;
+}
 .headings .sort-heading {
   justify-content: flex-start;
   gap: 4px;
   min-height: 0;
   height: 100%;
+  max-width: 100%;
   padding: 0 7px 0 0;
   border: 0;
   border-radius: 4px;
@@ -182,8 +190,8 @@ li { position: relative; min-width: 0 }
   background: transparent;
   color: var(--ink);
 }
-.headings .sort-heading[aria-sort="ascending"],
-.headings .sort-heading[aria-sort="descending"] {
+.headings [aria-sort="ascending"] .sort-heading,
+.headings [aria-sort="descending"] .sort-heading {
   color: var(--accent);
 }
 .headings .sort-heading svg {
@@ -193,8 +201,8 @@ li { position: relative; min-width: 0 }
 }
 .headings .sort-heading:hover svg,
 .headings .sort-heading:focus-visible svg,
-.headings .sort-heading[aria-sort="ascending"] svg,
-.headings .sort-heading[aria-sort="descending"] svg {
+.headings [aria-sort="ascending"] svg,
+.headings [aria-sort="descending"] svg {
   opacity: 1;
 }
 .table .fields { padding-right: 48px }

@@ -407,7 +407,7 @@ test("sortRows sorts dates chronologically and keeps undated rows last in both d
     orange_score: null,
     orange_score_derived: false,
   });
-  const input = [dec, undated, feb, broken, jan];
+  const input = [broken, dec, undated, feb, jan];
   expect(sortRows(input, { column: "played", direction: "desc" }).map((r) => r.path)).toEqual([
     "/d/feb.replay", "/d/jan.replay", "/d/dec.replay", "/d/none.replay", "/d/broken.replay",
   ]);
@@ -421,13 +421,29 @@ test("sortRows sorts durations numerically, keeps missing last, and breaks ties 
   const fiveNew = row({ path: "/d/5-new.replay", date: "2026-12-20 10-00-00", length_seconds: 300 });
   const nine59 = row({ path: "/d/959.replay", date: "2026-12-15 10-00-00", length_seconds: 599 });
   const ten00 = row({ path: "/d/1000.replay", date: "2026-12-12 10-00-00", length_seconds: 600 });
-  const missing = row({ path: "/d/null.replay", date: "2026-12-25 10-00-00", length_seconds: null });
-  const input = [fiveOld, missing, nine59, fiveNew, ten00];
+  const missing = row({ path: "/d/null.replay", date: null, length_seconds: null });
+  const broken = toRow({
+    ...replay(),
+    ...unknownMatch,
+    path: "/d/broken.replay",
+    file: "broken.replay",
+    status: "unreadable",
+    error: "damaged",
+    name: null,
+    date: null,
+    map: null,
+    match_type: null,
+    blue_score: null,
+    blue_score_derived: false,
+    orange_score: null,
+    orange_score_derived: false,
+  });
+  const input = [broken, fiveOld, missing, nine59, fiveNew, ten00];
   expect(sortRows(input, { column: "length", direction: "desc" }).map((r) => r.path)).toEqual([
-    "/d/1000.replay", "/d/959.replay", "/d/5-new.replay", "/d/5-old.replay", "/d/null.replay",
+    "/d/1000.replay", "/d/959.replay", "/d/5-new.replay", "/d/5-old.replay", "/d/null.replay", "/d/broken.replay",
   ]);
   expect(sortRows(input, { column: "length", direction: "asc" }).map((r) => r.path)).toEqual([
-    "/d/5-new.replay", "/d/5-old.replay", "/d/959.replay", "/d/1000.replay", "/d/null.replay",
+    "/d/5-new.replay", "/d/5-old.replay", "/d/959.replay", "/d/1000.replay", "/d/null.replay", "/d/broken.replay",
   ]);
 });
 

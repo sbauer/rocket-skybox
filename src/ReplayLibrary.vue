@@ -153,6 +153,7 @@ const found = computed(() => {
   return record?.matches ?? [];
 });
 const cards = computed(() => layout.value === "Sessions" && !playing);
+const tableMode = computed(() => !cards.value && !playing);
 const visible = computed(() => {
   const sortContext = {
     titleOf,
@@ -394,7 +395,7 @@ function moveFocus(event: KeyboardEvent) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const buttons = [...(list.value?.querySelectorAll<HTMLButtonElement>(".replay") ?? [])];
   // The star is beside the button of its row.
-  const at = buttons.findIndex((button) => button.parentElement?.contains(event.target as Node));
+  const at = buttons.findIndex((button) => button.closest("li")?.contains(event.target as Node));
   if (at < 0) return;
   if (event.key === "Enter") {
     if (event.target !== buttons[at]) return;
@@ -654,27 +655,32 @@ function followClick(event: MouseEvent) {
           the stars, tags and notes can't be read. {{ edits.mark(uncertain[0]!.recording).error }}</p>
         <button tabindex="0" @click="edits.load()">Try again</button>
       </div>
-      <ul v-if="found.length" ref="list" :class="{ cards, table: !cards && !playing }"
-        role="list" @keydown="moveFocus">
-        <li v-if="!cards && !playing" class="fields headings">
-          <button type="button" class="sort-heading" tabindex="0"
-            :aria-sort="ariaSort('played')" @click="toggleSort('played')">
-            <span>Played</span><Icon :name="sortIcon('played')" />
-          </button>
-          <button type="button" class="sort-heading" tabindex="0"
-            :aria-sort="ariaSort('replay')" @click="toggleSort('replay')">
-            <span>Replay</span><Icon :name="sortIcon('replay')" />
-          </button>
-          <span class="roster">Players</span>
-          <button type="button" class="sort-heading" tabindex="0"
-            :aria-sort="ariaSort('result')" @click="toggleSort('result')">
-            <span>Result</span><Icon :name="sortIcon('result')" />
-          </button>
-          <span>Score</span>
-          <button type="button" class="sort-heading duration" tabindex="0"
-            :aria-sort="ariaSort('length')" @click="toggleSort('length')">
-            <span>Length</span><Icon :name="sortIcon('length')" />
-          </button>
+      <ul v-if="found.length" ref="list" :class="{ cards, table: tableMode }"
+        :role="tableMode ? 'table' : 'list'" :aria-label="tableMode ? 'Replays' : undefined"
+        @keydown="moveFocus">
+        <li v-if="tableMode" class="fields headings" role="row">
+          <span role="columnheader" :aria-sort="ariaSort('played')">
+            <button type="button" class="sort-heading" tabindex="0" @click="toggleSort('played')">
+              <span>Played</span><Icon :name="sortIcon('played')" />
+            </button>
+          </span>
+          <span role="columnheader" :aria-sort="ariaSort('replay')">
+            <button type="button" class="sort-heading" tabindex="0" @click="toggleSort('replay')">
+              <span>Replay</span><Icon :name="sortIcon('replay')" />
+            </button>
+          </span>
+          <span class="roster" role="columnheader">Players</span>
+          <span role="columnheader" :aria-sort="ariaSort('result')">
+            <button type="button" class="sort-heading" tabindex="0" @click="toggleSort('result')">
+              <span>Result</span><Icon :name="sortIcon('result')" />
+            </button>
+          </span>
+          <span role="columnheader">Score</span>
+          <span class="duration" role="columnheader" :aria-sort="ariaSort('length')">
+            <button type="button" class="sort-heading" tabindex="0" @click="toggleSort('length')">
+              <span>Length</span><Icon :name="sortIcon('length')" />
+            </button>
+          </span>
         </li>
         <template v-for="group in visible" :key="group.id" v-memo="groupState(group)">
           <li v-if="cards" class="session" role="presentation">
@@ -690,53 +696,58 @@ function followClick(event: MouseEvent) {
               </small>
             </span>
           </li>
-          <li v-for="row in group.rows" :key="row.key" :class="{ single: group.rows.length === 1 }">
-            <button class="fields replay" :tabindex="row.key === tabStop ? 0 : -1"
-              :class="{ unreadable: !row.readable }"
-              :aria-current="row.key === marked" :aria-disabled="busy || (playing && !row.readable)"
-              :title="row.name ? `${row.name}\n${row.file}` : row.file"
-              @focus="focused = row.key" @click="clickRow(row, $event)">
-              <span class="date"><strong>{{ row.day }}</strong><small>{{ row.time }}</small></span>
-              <span class="map">
-                <strong class="title"><bdi>{{ titleOf(row) }}</bdi></strong>
-                <small>
-                  <template v-if="titleOf(row) !== row.title"><bdi>{{ row.title }}</bdi> · </template>
-                  <bdi>{{ row.readable ? row.details[1] : row.details[0] }}</bdi>
-                  {{ row.teamSize }}<template v-if="row.name && (row.details[1] || row.teamSize)"> · </template>
-                  <bdi v-if="row.name">{{ row.name }}</bdi>
-                </small>
-              </span>
-              <span class="roster" :title="row.teams.map(team => `${team.label}: ${team.names.join(', ')}`).join('\n')">
-                <template v-for="(team, index) in row.teams" :key="team.label">
-                  <span v-if="index" aria-hidden="true"> / </span>
-                  <span class="hidden">{{ team.label }} </span>
-                  <span :class="{ blue: team.label === 'Blue', orange: team.label === 'Orange' }">
-                    <template v-for="(player, i) in team.names" :key="i">
-                      <template v-if="i">, </template><bdi>{{ player }}</bdi>
-                    </template>
-                  </span>
-                </template>
-              </span>
-              <span class="result" :class="rowView(row).outcome ?? ''">
-                {{ rowView(row).label || (row.readable ? "Unknown" : "File error") }}
-              </span>
-              <span class="score">
-                <small v-if="row.forfeit" title="Forfeit">FF</small>
-                <template v-if="row.score">
-                  <span class="blue"><span class="hidden">Blue </span>{{ row.score.blue }}</span> –
-                  <span class="orange"><span class="hidden">Orange </span>{{ row.score.orange }}</span>
-                </template>
-                <template v-else>—</template>
-              </span>
-              <span class="duration">{{ row.duration ? `~${row.duration}` : "—" }}</span>
-            </button>
-            <button v-if="row.recording && !playing" class="star" :tabindex="row.key === tabStop ? 0 : -1"
-              :class="{ failed: edits.mark(row.recording).error }" :title="starLabel(row)"
-              :aria-label="`${starLabel(row)}: ${titleOf(row)}`"
-              :aria-pressed="edits.mark(row.recording).favorite" :aria-busy="edits.mark(row.recording).saving"
-              :aria-disabled="edits.mark(row.recording).state !== 'ready'" @click="toggleStar(row)">
-              <Icon name="star" :solid="edits.mark(row.recording).favorite" />
-            </button>
+          <li v-for="row in group.rows" :key="row.key" :class="{ single: group.rows.length === 1 }"
+            :role="tableMode ? 'row' : undefined">
+            <div class="row-cell" :role="tableMode ? 'cell' : undefined">
+              <button class="fields replay" :tabindex="row.key === tabStop ? 0 : -1"
+                :class="{ unreadable: !row.readable }"
+                :aria-current="row.key === marked" :aria-disabled="busy || (playing && !row.readable)"
+                :title="row.name ? `${row.name}\n${row.file}` : row.file"
+                @focus="focused = row.key" @click="clickRow(row, $event)">
+                <span class="date"><strong>{{ row.day }}</strong><small>{{ row.time }}</small></span>
+                <span class="map">
+                  <strong class="title"><bdi>{{ titleOf(row) }}</bdi></strong>
+                  <small>
+                    <template v-if="titleOf(row) !== row.title"><bdi>{{ row.title }}</bdi> · </template>
+                    <bdi>{{ row.readable ? row.details[1] : row.details[0] }}</bdi>
+                    {{ row.teamSize }}<template v-if="row.name && (row.details[1] || row.teamSize)"> · </template>
+                    <bdi v-if="row.name">{{ row.name }}</bdi>
+                  </small>
+                </span>
+                <span class="roster" :title="row.teams.map(team => `${team.label}: ${team.names.join(', ')}`).join('\n')">
+                  <template v-for="(team, index) in row.teams" :key="team.label">
+                    <span v-if="index" aria-hidden="true"> / </span>
+                    <span class="hidden">{{ team.label }} </span>
+                    <span :class="{ blue: team.label === 'Blue', orange: team.label === 'Orange' }">
+                      <template v-for="(player, i) in team.names" :key="i">
+                        <template v-if="i">, </template><bdi>{{ player }}</bdi>
+                      </template>
+                    </span>
+                  </template>
+                </span>
+                <span class="result" :class="rowView(row).outcome ?? ''">
+                  {{ rowView(row).label || (row.readable ? "Unknown" : "File error") }}
+                </span>
+                <span class="score">
+                  <small v-if="row.forfeit" title="Forfeit">FF</small>
+                  <template v-if="row.score">
+                    <span class="blue"><span class="hidden">Blue </span>{{ row.score.blue }}</span> –
+                    <span class="orange"><span class="hidden">Orange </span>{{ row.score.orange }}</span>
+                  </template>
+                  <template v-else>—</template>
+                </span>
+                <span class="duration">{{ row.duration ? `~${row.duration}` : "—" }}</span>
+              </button>
+            </div>
+            <div v-if="row.recording && !playing" class="star-cell" :role="tableMode ? 'cell' : undefined">
+              <button class="star" :tabindex="row.key === tabStop ? 0 : -1"
+                :class="{ failed: edits.mark(row.recording).error }" :title="starLabel(row)"
+                :aria-label="`${starLabel(row)}: ${titleOf(row)}`"
+                :aria-pressed="edits.mark(row.recording).favorite" :aria-busy="edits.mark(row.recording).saving"
+                :aria-disabled="edits.mark(row.recording).state !== 'ready'" @click="toggleStar(row)">
+                <Icon name="star" :solid="edits.mark(row.recording).favorite" />
+              </button>
+            </div>
           </li>
         </template>
       </ul>

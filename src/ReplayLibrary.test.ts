@@ -1321,17 +1321,24 @@ test("table column headings sort Played, Replay, Result and Length with aria-sor
   await wrapper.get('[aria-label="Viewing as"]').setValue("a:sky");
   await wrapper.get(".switch button:last-child").trigger("click");
 
+  expect(wrapper.get("ul").attributes("role")).toBe("table");
   const headingsRow = wrapper.get(".headings");
   expect(headingsRow.attributes("aria-hidden")).toBeUndefined();
+  expect(headingsRow.attributes("role")).toBe("row");
+  const columnHeaders = headingsRow.findAll('[role="columnheader"]');
+  expect(columnHeaders.map((h) => h.text())).toEqual(["Played", "Replay", "Players", "Result", "Score", "Length"]);
+  const sortHeaders = headingsRow.findAll('[role="columnheader"][aria-sort]');
   const sortButtons = headingsRow.findAll("button.sort-heading");
   expect(sortButtons.map((b) => b.text())).toEqual(["Played", "Replay", "Result", "Length"]);
   expect(sortButtons.every((b) => b.attributes("tabindex") === "0")).toBe(true);
+  expect(sortButtons.every((b) => b.attributes("aria-sort") === undefined)).toBe(true);
   // Players and Score remain non-sortable static headings.
-  expect(headingsRow.findAll(":scope > span").map((s) => s.text())).toEqual(["Players", "Score"]);
+  expect(columnHeaders.filter((h) => h.attributes("aria-sort") === undefined).map((s) => s.text()))
+    .toEqual(["Players", "Score"]);
 
   const files = () => wrapper.findAll(".replay").map((row) => row.attributes("title"));
   const menu = wrapper.get<HTMLSelectElement>('[aria-label="Sort by"]');
-  const ariaSorts = () => sortButtons.map((b) => b.attributes("aria-sort"));
+  const ariaSorts = () => sortHeaders.map((h) => h.attributes("aria-sort"));
 
   // Default: Played descending (Newest), unreadable/undated last.
   expect(ariaSorts()).toEqual(["descending", "none", "none", "none"]);

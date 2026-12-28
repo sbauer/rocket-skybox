@@ -231,25 +231,20 @@ export function sortRows(rows: readonly Row[], order: SortOrder, context: SortCo
   }));
 
   keyed.sort((a, b) => {
+    if (a.row.readable !== b.row.readable) {
+      return a.row.readable ? -1 : 1;
+    }
     let primary = 0;
     if (order.column === "played") {
       primary = compareNullableNumber(a.row.played, b.row.played, dir);
     } else if (order.column === "length") {
       primary = compareNullableNumber(a.row.lengthSeconds, b.row.lengthSeconds, dir);
     } else if (order.column === "replay") {
-      if (a.row.readable !== b.row.readable) {
-        primary = a.row.readable ? -1 : 1;
-      } else {
-        primary = titleCollator.compare(a.title, b.title) * dir;
-      }
+      primary = titleCollator.compare(a.title, b.title) * dir;
     } else if (order.column === "result") {
       const aRank = a.outcome === "win" ? 1 : a.outcome === "loss" ? 0 : null;
       const bRank = b.outcome === "win" ? 1 : b.outcome === "loss" ? 0 : null;
-      if (aRank !== null || bRank !== null) {
-        primary = compareNullableNumber(aRank, bRank, dir);
-      } else if (a.row.readable !== b.row.readable) {
-        primary = a.row.readable ? -1 : 1;
-      }
+      primary = compareNullableNumber(aRank, bRank, dir);
     }
     if (primary !== 0) return primary;
     if (order.column !== "played") {
