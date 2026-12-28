@@ -77,7 +77,7 @@ function start(props: { busy?: boolean; current?: string } = {}, app: Partial<Ed
   const calls: Call[] = [];
   mockIPC(
     (command, payload) =>
-      command === "list_edits" ? (app.list ?? (() => ({})))()
+      command === "list_edits" ? Promise.resolve((app.list ?? (() => ({})))()).then((edits) => ({ edits, moved: {} }))
       : command === "edit_recording" ? app.edit!(payload as unknown as Saving)
       : new Promise((resolve, reject) => {
         calls.push({
@@ -1059,7 +1059,7 @@ test("shows and finds what was saved, in both views", async () => {
   const { wrapper, list, titles } = start({}, {
     list: () => ({
       "r:1": saved({ favorite: true, name: HOSTILE, tags: ["Clutch"] }),
-      "r:3": saved({ note: "Watch the (backpass)!", tags: ["Scrim"] }),
+      "r:3": saved({ note: "Watch the (backpass)! at 1:30 by O'Neil", tags: ["Scrim", "#game-7"] }),
     }),
   });
   await list([known(1), known(2), known(3)]);
@@ -1074,7 +1074,8 @@ test("shows and finds what was saved, in both views", async () => {
     await wrapper.get(".toolbar .star").trigger("click");
     expect(titles()).toEqual([HOSTILE]);
     await wrapper.get(".chips button").trigger("click");
-    for (const [query, count] of [["backpass", 1], ["clutch", 1], ["scrim watch", 1], ["backpass clutch", 0]] as const) {
+    for (const [query, count] of [["backpass", 1], ["clutch", 1], ["scrim watch", 1], ["backpass clutch", 0],
+      ["(backpass)!", 1], ["game-7", 1], ["7", 1], ["#game", 1], ["o'neil", 1], ["1:30", 1]] as const) {
       await search.setValue(query);
       expect(titles(), query).toHaveLength(count);
     }

@@ -45,8 +45,8 @@ interface Pending {
 }
 
 interface Entry {
-  /** What the app confirmed last, or null if that is not known. */
-  confirmed: SavedEdits | null;
+  /** What the app confirmed last. It stays if that can't be read again. */
+  confirmed: SavedEdits;
   /** By what they change, so that only the last text is saved. */
   pending: Map<string, Pending>;
   current: Edit | null;
@@ -100,9 +100,9 @@ export function useEdits() {
     await idle();
     if (number !== loads) return;
     newer.clear();
-    let result: Awaited<ReturnType<typeof listEdits>>;
+    let found: Awaited<ReturnType<typeof listEdits>>;
     try {
-      result = await listEdits();
+      found = await listEdits([...entries].filter(([, { pending }]) => pending.size).map(([key]) => key));
     } catch (error) {
       // After `outdated`, a newer list calls this again.
       if (number !== loads || (error as RecordingError | null)?.kind === "outdated") return;
@@ -110,17 +110,18 @@ export function useEdits() {
       others.value = { ...EMPTY, state: "unavailable", error: message };
       for (const [key, entry] of entries) {
         if (newer.has(key)) continue;
-        entry.confirmed = null;
         entry.unavailable = message;
         publish(key, entry);
       }
       return;
     }
     if (number !== loads) return;
+    const { edits: result, moved } = found;
+    for (const [from, to] of Object.entries(moved)) move(from, to);
     for (const [key, entry] of entries) {
       if (key in result || newer.has(key)) continue;
       if (entry.pending.size || entry.current) {
-        entry.confirmed = NOTHING;
+        // What was confirmed last stays. If it is not that anymore, the text is not replaced.
         entry.unavailable = "";
         publish(key, entry);
       } else {
@@ -129,14 +130,29 @@ export function useEdits() {
         marks.delete(key);
       }
     }
-    for (const [key, found] of Object.entries(result)) {
+    for (const [key, saved] of Object.entries(result)) {
       if (newer.has(key)) continue;
       const entry = entries.get(key) ?? add(key);
-      entry.confirmed = "error" in found ? null : found;
-      entry.unavailable = "error" in found ? found.error : "";
+      if (!("error" in saved)) entry.confirmed = saved;
+      entry.unavailable = "error" in saved ? saved.error : "";
       publish(key, entry);
     }
     others.value = EMPTY;
+  }
+
+  /** Brings what is not saved to the new key of the recording, where it can be edited. */
+  function move(from: string, to: string) {
+    const entry = entries.get(from);
+    // While it is being saved, it stays. If that fails, the next list moves it.
+    if (!entry || entry.running) return;
+    const target = entries.get(to) ?? add(to);
+    // With copies of a file, both can have a draft. Then this one keeps its own.
+    if ([...entry.pending.keys()].some((slot) => target.pending.has(slot))) return;
+    for (const [slot, pending] of entry.pending) target.pending.set(slot, pending);
+    publish(to, target);
+    entries.delete(from);
+    views.delete(from);
+    marks.delete(from);
   }
 
   function add(key: string): Entry {
@@ -177,13 +193,18 @@ export function useEdits() {
       entry.current = change;
       publish(key, entry);
       try {
-        entry.confirmed = await editRecording(key, change);
+        const { note, name } = entry.confirmed;
+        const before = "note" in change ? note : "name" in change ? name : undefined;
+        entry.confirmed = await editRecording(key, change, before);
         entry.unavailable = "";
         entry.savedNow = true;
         newer.add(key);
       } catch (error) {
         // A newer change of the same thing is tried instead.
         if (!entry.pending.has(slot)) entry.pending.set(slot, { change, error: explain(error) });
+        // Reads the other text, so that trying again or discarding is about that one. This
+        // waits for the end of `run`.
+        if ((error as RecordingError | null)?.kind === "replaced") void load();
       }
       entry.current = null;
       publish(key, entry);
@@ -235,10 +256,10 @@ export type Edits = ReturnType<typeof useEdits>;
 function show(entry: Entry): EditView {
   const { confirmed, pending, current, savedNow, unavailable } = entry;
   const failure = [...pending.values()].find(({ error }) => error !== null)?.error ?? "";
-  if (confirmed === null && !pending.size && !current) {
+  if (unavailable && !pending.size && !current) {
     return { ...EMPTY, state: "unavailable", error: unavailable };
   }
-  const { favorite, name, note, tags } = confirmed ?? NOTHING;
+  const { favorite, name, note, tags } = confirmed;
   const view = { favorite, name, note, tags: [...tags] };
   const waiting = [...pending.values()];
   if (current) apply(view, current);

@@ -281,7 +281,8 @@ mod tests {
             .list(&settings, |_| Ok(list.to_string().into_bytes()));
         let list = serde_json::to_value(list.unwrap()).unwrap();
         let key = list["replays"][0]["recording"].as_str().unwrap();
-        let edits = || call(&window, "list_edits", json!({})).unwrap();
+        let edits =
+            || call(&window, "list_edits", json!({ "drafts": [] })).unwrap()["edits"].clone();
         assert_eq!(edits(), json!({}));
         assert!(!folder.join("library.sqlite3").exists());
 

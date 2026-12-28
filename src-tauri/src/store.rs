@@ -70,6 +70,8 @@ pub enum Error {
     TooLong(usize),
     TooManyTags,
     EmptyTag,
+    /// The note or name is not the one that the caller saw.
+    Replaced,
 }
 
 impl fmt::Display for Error {
@@ -103,6 +105,10 @@ impl fmt::Display for Error {
             Self::TooLong(limit) => write!(f, "This is too long. The limit is {limit} characters"),
             Self::TooManyTags => write!(f, "A replay can have up to {MAX_TAGS} tags"),
             Self::EmptyTag => write!(f, "A tag can't be empty"),
+            Self::Replaced => write!(
+                f,
+                "Another text was saved for this replay in the meantime. Try again to replace it"
+            ),
         }
     }
 }
@@ -151,6 +157,10 @@ pub enum Edit<'a> {
     /// types, so their spaces are kept: the window shows what was saved.
     Note(&'a str),
     Name(&'a str),
+    /// Like `Note` and `Name`, but only if the first text is still the saved one. So an old
+    /// text that is tried again can't replace a newer one that the user didn't see.
+    NoteAfter(&'a str, &'a str),
+    NameAfter(&'a str, &'a str),
     /// If any recording has this tag with other upper and lower case, that one is used, so
     /// that all recordings with it can be found together.
     AddTag(&'a str),
@@ -162,8 +172,8 @@ impl Edit<'_> {
     pub fn check(&self) -> Result<(), Error> {
         match self {
             Self::Favorite(_) => Ok(()),
-            Self::Note(note) => limited(note, MAX_NOTE).map(drop),
-            Self::Name(name) => limited(name, MAX_NAME).map(drop),
+            Self::Note(note) | Self::NoteAfter(_, note) => limited(note, MAX_NOTE).map(drop),
+            Self::Name(name) | Self::NameAfter(_, name) => limited(name, MAX_NAME).map(drop),
             Self::AddTag(tag) | Self::RemoveTag(tag) => clean_tag(tag).map(drop),
         }
     }
@@ -370,7 +380,25 @@ fn apply(db: &Connection, id: i64, edit: Edit) -> Result<(), Error> {
         "INSERT INTO annotations (recording) VALUES (?1) ON CONFLICT DO NOTHING",
         [id],
     )?;
+    let edit = match edit {
+        Edit::NoteAfter(before, note) => {
+            let saved = annotations(db, id)?.note;
+            if saved != before && saved != note {
+                return Err(Error::Replaced);
+            }
+            Edit::Note(note)
+        }
+        Edit::NameAfter(before, name) => {
+            let saved = annotations(db, id)?.name;
+            if saved != before && saved != name {
+                return Err(Error::Replaced);
+            }
+            Edit::Name(name)
+        }
+        edit => edit,
+    };
     match edit {
+        Edit::NoteAfter(..) | Edit::NameAfter(..) => unreachable!("handled above"),
         Edit::Favorite(favorite) => db.execute(
             "UPDATE annotations SET favorite = ?2 WHERE recording = ?1",
             params![id, favorite],
@@ -863,6 +891,29 @@ mod tests {
             change("a", Edit::AddTag("émile's clutch")),
             ["émile's clutch"]
         );
+        drop(store);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_text_replaces_only_what_was_seen() {
+        let (folder, path) = start("store replaced text");
+        let store = Store::open(&path).unwrap();
+        for after in [
+            Edit::NoteAfter as fn(_, _) -> Edit<'static>,
+            Edit::NameAfter,
+        ] {
+            edit(&store, "a", after("", "one")).unwrap();
+            // The answer to the same edit was lost.
+            edit(&store, "a", after("", "one")).unwrap();
+            edit(&store, "a", after("one", "two")).unwrap();
+            let before = saved(&store, "a");
+            let error = edit(&store, "a", after("one", "old")).unwrap_err();
+            assert!(matches!(error, Error::Replaced), "{error}");
+            assert_eq!(saved(&store, "a"), before);
+            assert!(edit(&store, "new", after("one", "old")).is_err());
+            assert_eq!(store.find("test", "new").unwrap(), None);
+        }
         drop(store);
         fs::remove_dir_all(folder).unwrap();
     }

@@ -32,7 +32,7 @@ const listed: LibraryReplay = {
 async function versionLine(handler: () => unknown) {
   mockIPC((command) => {
     if (command === "list_replays") return { directory: "/d", replays: [] };
-    if (command === "list_edits") return {};
+    if (command === "list_edits") return { edits: {}, moved: {} };
     expect(command).toBe("plugin:app|version");
     return handler();
   }, { shouldMockEvents: true });
@@ -58,7 +58,7 @@ async function start(system = "macos", replays = [listed]) {
   const openings: Opening[] = [];
   mockIPC((command, payload) => {
     if (command === "list_replays") return { directory: "/d", replays };
-    if (command === "list_edits") return {};
+    if (command === "list_edits") return { edits: {}, moved: {} };
     if (command === "replay_folder") return null;
     if (command === "plugin:app|version") return "1.2.3";
     const { loading, ...others } = payload as { loading: Channel<string> };
@@ -428,7 +428,7 @@ test("closes only after the last changes are saved", async () => {
   let save = (_error?: unknown) => {};
   mockIPC((command, payload) => {
     if (command === "list_replays") return { directory: "/d", replays: [{ ...listed, recording: "r:1" }] };
-    if (command === "list_edits") return {};
+    if (command === "list_edits") return { edits: {}, moved: {} };
     if (command === "plugin:app|version") return "1.2.3";
     calls.push(command);
     if (command === "plugin:window|destroy") return expect(payload).toEqual({ label: "main" });
@@ -472,7 +472,7 @@ test("closes at once without changes, and when the user gives them up", async ()
   const calls: string[] = [];
   mockIPC((command) => {
     if (command === "list_replays") return { directory: "/d", replays: [{ ...listed, recording: "r:1" }] };
-    if (command === "list_edits") return {};
+    if (command === "list_edits") return { edits: {}, moved: {} };
     if (command === "plugin:app|version") return "1.2.3";
     calls.push(command);
     if (command === "edit_recording") throw { kind: "other", message: "no" };
@@ -495,7 +495,7 @@ test("the app waits for the window before it closes", async () => {
   mockIPC((command, payload) => {
     if (command === "plugin:event|listen") return listeners.push(payload);
     if (command === "list_replays") return { directory: "/d", replays: [] };
-    if (command === "list_edits") return {};
+    if (command === "list_edits") return { edits: {}, moved: {} };
   });
   mount(App);
   await flushPromises();

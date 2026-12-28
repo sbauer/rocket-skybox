@@ -292,7 +292,8 @@ export function search(
   return rows.filter((row) => {
     const extraWords = extra
       ? plain(extra(row))
-          .split(/[\s:]+/)
+          .split(/\s+/)
+          .flatMap((word) => (word.includes(":") ? [word, ...word.split(":")] : word))
           .filter(Boolean)
       : [];
     return row.texts.some((text) => tests.every((test) => test(text, row, extraWords)));

@@ -12,26 +12,33 @@ const saved = (fields: Partial<SavedEdits> = {}): SavedEdits =>
 interface Save {
   recording: string;
   change: Edit;
+  before?: string;
   done: (result: SavedEdits) => Promise<unknown>;
-  fail: (message: string) => Promise<unknown>;
+  fail: (message: string, kind?: string) => Promise<unknown>;
 }
 
 /** The test answers each save when it wants to. */
 function start(list: () => unknown = () => ({})) {
   const saves: Save[] = [];
+  const drafts: string[][] = [];
+  const moved: Record<string, string> = {};
   mockIPC((command, payload) => {
-    if (command === "list_edits") return list();
-    const { recording, change } = payload as unknown as Save;
+    if (command === "list_edits") {
+      drafts.push((payload as { drafts: string[] }).drafts);
+      return Promise.resolve(list()).then((edits) => ({ edits, moved: { ...moved } }));
+    }
+    const { recording, change, before } = payload as unknown as Save;
     return new Promise((resolve, reject) => {
       saves.push({
         recording,
         change,
+        before,
         done: (result) => (resolve(result), flushPromises()),
-        fail: (message) => (reject({ kind: "other", message }), flushPromises()),
+        fail: (message, kind = "other") => (reject({ kind, message }), flushPromises()),
       });
     });
   });
-  return { edits: useEdits(), saves, changes: () => saves.map(({ change }) => change) };
+  return { edits: useEdits(), saves, drafts, moved, changes: () => saves.map(({ change }) => change) };
 }
 
 test("saves only the last text, one at a time", async () => {
@@ -163,4 +170,59 @@ test("typing a note doesn't change what the list shows", async () => {
   expect(edits.mark("r")).toMatchObject({ favorite: true, saving: true, name: "Final" });
   await saves[1]!.fail("full");
   expect(edits.mark("r")).toMatchObject({ favorite: false, saving: false, error: "full" });
+});
+
+test("a failed text follows a file that has a new key", async () => {
+  let result: Record<string, SavedEdits> = { old: saved({ note: "saved", tags: ["a"] }) };
+  const { edits, saves, drafts, moved } = start(() => result);
+  await edits.load();
+  edits.edit("old", { note: "draft" });
+  expect(saves[0]!.before).toBe("saved");
+  await saves[0]!.fail("full");
+  result = { new: saved({ note: "saved", tags: ["a"], favorite: true }) };
+  moved.old = "new";
+  await edits.load();
+  expect(drafts).toEqual([[], ["old"]]);
+  expect(edits.view("new")).toMatchObject({ note: "draft", tags: ["a"], favorite: true, error: "full" });
+  expect(edits.view("old").note).toBe("");
+  expect(edits.problems.value).toEqual(["full"]);
+  // There is only one text to try, so a newer one can't be replaced by it.
+  edits.edit("new", { note: "newer" });
+  await saves[1]!.done(saved({ note: "newer" }));
+  edits.retry();
+  expect(saves).toHaveLength(2);
+  expect(edits.problems.value).toEqual([]);
+});
+
+test("asks before a text replaces another one that was not seen", async () => {
+  let result = { a: saved({ note: "one" }) };
+  const { edits, saves } = start(() => result);
+  await edits.load();
+  edits.edit("a", { note: "mine" });
+  result = { a: saved({ note: "other", revision: 5 }) };
+  await saves[0]!.fail("Another text was saved", "replaced");
+  await flushPromises();
+  expect(edits.view("a")).toMatchObject({ note: "mine", error: "Another text was saved" });
+  edits.retry();
+  expect(saves[1]).toMatchObject({ change: { note: "mine" }, before: "other" });
+  await saves[1]!.fail("full");
+  edits.discard();
+  expect(edits.view("a").note).toBe("other");
+});
+
+test("what is saved stays visible beside a failed text if it can't be read again", async () => {
+  let works = true;
+  const { edits, saves } = start(() => {
+    if (!works) throw { kind: "other", message: "locked" };
+    return { r: saved({ favorite: true, name: "Final", tags: ["a"], note: "old" }) };
+  });
+  await edits.load();
+  edits.edit("r", { note: "draft" });
+  await saves[0]!.fail("locked");
+  works = false;
+  await edits.load();
+  expect(edits.view("r")).toMatchObject({ favorite: true, name: "Final", tags: ["a"], note: "draft" });
+  // Without the text, nothing hides that it is not known.
+  edits.discard();
+  expect(edits.view("r")).toMatchObject({ state: "unavailable", error: "locked" });
 });

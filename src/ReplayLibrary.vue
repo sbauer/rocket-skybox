@@ -98,8 +98,9 @@ const filtered = computed(() =>
     undefined,
     (row) => {
       const { name, tags, note } = searched(row);
-      return [rowView(row).label || (row.readable ? "Unknown" : ""), name, ...tags, note]
-        .join(" ").replace(/[^\p{L}\p{N}\p{M}]+/gu, " ");
+      const text = [rowView(row).label || (row.readable ? "Unknown" : ""), name, ...tags, note].join(" ");
+      // As it is written, and without punctuation: "game-7" and "7" both find "(game-7)!".
+      return `${text} ${text.replace(/[^\p{L}\p{N}\p{M}\s]+/gu, " ")} ${text.replace(/(^|\s)[^\p{L}\p{N}\p{M}\s]+/gu, "$1")}`;
     },
   ).filter((row) => {
     if (favorites.value && !searched(row).favorite) return false;
