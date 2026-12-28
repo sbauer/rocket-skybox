@@ -131,7 +131,7 @@ li { position: relative; min-width: 0 }
 .hidden { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%) }
 .fields {
   display: grid;
-  grid-template-columns: 15% minmax(0, 1fr) 18% 12% 15% 10%;
+  grid-template-columns: 15% minmax(0, 1fr) 17% 12% minmax(124px, 15%) 10%;
   align-items: center;
   gap: 0;
   width: 100%;
@@ -182,7 +182,9 @@ li { position: relative; min-width: 0 }
 .score .sep { margin: 0 2px; color: var(--quiet); font-weight: 450 }
 .score .team { font-size: 10px; font-weight: 700; letter-spacing: .02em; margin-right: 2px; color: var(--ink); text-decoration: none }
 .score .blue, .score .orange { display: inline-flex; align-items: baseline; padding: 1px 4px; border-radius: 5px; border: 1.5px solid transparent }
-.score .mine { background: color-mix(in srgb, currentColor 12%, transparent); border-color: currentColor }
+.score .blue { --team: var(--accent) }
+.score .orange { --team: var(--orange) }
+.score .mine { color: var(--ink); background: color-mix(in srgb, var(--team) 14%, transparent); border-color: var(--team) }
 .blue { color: var(--accent) }
 .orange { color: var(--orange) }
 .roster, .duration { font-size: 13px }
@@ -230,7 +232,7 @@ li { position: relative; min-width: 0 }
 .cards .single .date { display: none }
 .cards .single .duration { text-align: left }
 @container (max-width: 768px) {
-  .table .fields { grid-template-columns: 18% minmax(0, 1fr) 17% 20% 11% }
+  .table .fields { grid-template-columns: 18% minmax(0, 1fr) 16% minmax(124px, 20%) 11% }
   .table .roster { display: none }
   .toolbar { padding-block: 12px }
   .toolbar h1 { font-size: 19px }
@@ -240,7 +242,7 @@ li { position: relative; min-width: 0 }
   .switch { margin-right: auto }
   .switch button, .toolbar > button, .toolbar select { padding-inline: 6px }
   .toolbar h1:has(+ .switch), .table .duration, .perspective .hint { display: none }
-  .table .fields { grid-template-columns: 22% minmax(0, 1fr) 21% 23%; font-size: 12px }
+  .table .fields { grid-template-columns: 20% minmax(0, 1fr) 18% minmax(116px, 24%); font-size: 12px }
   .cards .score { font-size: 14px }
   .cards .score .team { font-size: 10px }
 }
