@@ -322,6 +322,12 @@ test("teammate records open exactly the decided games together across layouts an
   expect(files()).toEqual(["1.replay", "4.replay"]);
   await wrapper.get(".chips button").trigger("click");
   expect(files()).toHaveLength(4);
+  expect(wrapper.get("aside").text()).toContain("1.replay");
+  await wrapper.findAll(".replay")[1]!.trigger("click");
+  expect(wrapper.get("aside").text()).toContain("2.replay");
+  await wrapper.get(".leaders button").trigger("click");
+  await wrapper.get(".chips button").trigger("click");
+  expect(wrapper.find("aside").exists()).toBe(false);
 
   await wrapper.get("input").setValue("nova");
   await wrapper.get('dialog [aria-label="Result"]').setValue("Win");
@@ -352,7 +358,8 @@ test("records distinguish namesakes and exclude bots, ambiguous slots and unknow
     readable(3, { winner: 0, players: [sky, one, { ...one, team: 1 }, two, { ...two, team: null }] }),
     readable(4, { winner: 0, players: [sky, one, { ...sky, team: 1 }] }),
   ];
-  await list(matches);
+  // Both have one decided game. The win ranks first even when the loss is listed first.
+  await list([...matches].reverse());
   await wrapper.get('[aria-label="Viewing as"]').setValue(sky.id);
   expect(wrapper.findAll(".leaders bdi").map((name) => name.text())).toEqual([
     `${HOSTILE} (1)`, `${HOSTILE} (2)`,
@@ -367,6 +374,14 @@ test("records distinguish namesakes and exclude bots, ambiguous slots and unknow
   expect(wrapper.get(".replay").attributes("title")).toBe("2.replay");
   await wrapper.get(".chips button:last-child").trigger("click");
   expect(wrapper.find(".chips").exists()).toBe(false);
+});
+
+test("records use the same fallback as the viewer menu for an absent player without a label", async () => {
+  localStorage.setItem("viewer", "a:missing");
+  const { wrapper, list } = start();
+  await list([readable(1)]);
+  await wrapper.get('.perspective [aria-haspopup="dialog"]').trigger("click");
+  expect(wrapper.get(".records strong").text()).toBe("Saved player");
 });
 
 test("remembers the chosen viewer across restarts and keeps it visible if absent in another folder", async () => {

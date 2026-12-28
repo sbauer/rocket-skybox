@@ -153,7 +153,13 @@ export function teammateRecords(
     const record = totals.get(player.id);
     if (record) record.label = player.label;
   }
-  return [...totals.values()].sort((a, b) => b.matches.length - a.matches.length);
+  return [...totals.values()].sort(
+    (a, b) =>
+      b.matches.length - a.matches.length ||
+      b.wins - a.wins ||
+      a.label.localeCompare(b.label) ||
+      a.id.localeCompare(b.id),
+  );
 }
 
 /** Session win/loss tally for the chosen perspective, or empty when none are decided. */

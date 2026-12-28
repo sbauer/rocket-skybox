@@ -167,6 +167,7 @@ function clear() {
 
 async function showRecord(id: string) {
   teammate.value = id;
+  if (id && !details.value) selected.value = null;
   recordsDialog.value?.close();
   await nextTick();
   (id ? teammateChip.value : recordsButton.value ?? input.value)?.focus();
@@ -580,7 +581,7 @@ function followClick(event: MouseEvent) {
     </button>
     <h2 id="records-title">Teammate records</h2>
     <div v-if="recordsOpen" class="records">
-      <p>Viewing as <strong><bdi>{{ viewerLabel }}</bdi></strong> ·
+      <p>Viewing as <strong><bdi>{{ viewerLabel || missingViewer }}</bdi></strong> ·
         {{ filtered.length }} {{ filtered.length === 1 ? "replay" : "replays" }} before teammate filtering</p>
       <p>Choose a teammate to see only the wins and losses you shared.</p>
       <button v-for="record in records" :key="record.id" tabindex="0" @click="showRecord(record.id)">
