@@ -280,6 +280,95 @@ test("switching viewer updates results, session totals, filters, details and pla
   expect(wrapper.get(".replay .result").text()).toBe("Loss");
 });
 
+test("teammate records open exactly the decided games together across layouts and playback", async () => {
+  const { wrapper, list } = start();
+  const sky = { id: "a:sky", name: "Sky", team: 0 };
+  const nova = { id: "a:nova", name: "Nova", team: 0 };
+  await list([
+    readable(1, { date: "2026-12-20 21-15-00", winner: 0, players: [sky, nova, nova] }),
+    readable(2, { date: "2026-12-20 20-50-00", winner: 0, players: [sky, { ...nova, team: 1 }] }),
+    readable(3, { date: "2026-12-20 20-30-00", winner: null, players: [sky, nova] }),
+    readable(4, { date: "2026-12-20 20-00-00", winner: 0,
+      players: [{ ...sky, team: 1 }, { ...nova, team: 1 }] }),
+  ]);
+  const viewer = wrapper.get('[aria-label="Viewing as"]');
+  const open = '.perspective [aria-haspopup="dialog"]';
+  expect(wrapper.find(open).exists()).toBe(false);
+  await viewer.setValue("saver");
+  expect(wrapper.find(open).exists()).toBe(false);
+  await viewer.setValue(sky.id);
+  await wrapper.get(open).trigger("click");
+  expect(wrapper.get(".records").text()).toContain("4 replays before teammate filtering");
+  expect(wrapper.findAll(".records button")).toHaveLength(1);
+  expect(wrapper.get(".records .win").text()).toBe("1 win");
+  expect(wrapper.get(".records .loss").text()).toBe("1 loss");
+  await wrapper.get(".records button").trigger("click");
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
+  expect(wrapper.get(".chips bdi").text()).toBe("Nova");
+  expect(wrapper.findAll(".session")).toHaveLength(1);
+  expect(wrapper.get(".session small").text()).toBe("2 of 4 replays");
+  expect(wrapper.get(".session .record").text()).toBe("2W · 1L");
+  expect(wrapper.find("aside").exists()).toBe(false);
+  expect(wrapper.emitted("open")).toBeUndefined();
+  const files = () => wrapper.findAll(".replay").map((row) => row.attributes("title"));
+  expect(files()).toEqual(["1.replay", "4.replay"]);
+  await wrapper.get(".switch button:last-child").trigger("click");
+  expect(files()).toEqual(["1.replay", "4.replay"]);
+  await wrapper.get(".replay").trigger("keydown", { key: "Enter" });
+  expect(wrapper.emitted("open")).toMatchObject([[{ path: "/d/1.replay" }]]);
+  await wrapper.setProps({ playing: true, current: "1 /d/1.replay" });
+  expect(files()).toEqual(["1.replay", "4.replay"]);
+  await wrapper.setProps({ playing: false, current: null });
+  expect(files()).toEqual(["1.replay", "4.replay"]);
+  await wrapper.get(".chips button").trigger("click");
+  expect(files()).toHaveLength(4);
+
+  await wrapper.get("input").setValue("nova");
+  await wrapper.get('dialog [aria-label="Result"]').setValue("Win");
+  expect(wrapper.get(".leaders .win").text()).toBe("1W");
+  expect(wrapper.get(".leaders .loss").text()).toBe("0L");
+  await wrapper.get(".leaders button").trigger("click");
+  expect(files()).toEqual(["1.replay"]);
+  await wrapper.get("input").setValue("park");
+  expect(files()).toEqual([]);
+  expect(wrapper.get(".chips bdi").text()).toBe("Nova");
+  await viewer.setValue(nova.id);
+  expect(wrapper.find(".chips bdi").exists()).toBe(false);
+  expect(wrapper.get(".chips").text()).toContain("Result: Win");
+  await wrapper.get(open).trigger("click");
+  expect(wrapper.get(".records").text()).toContain("No teammate results");
+});
+
+test("records distinguish namesakes and exclude bots, ambiguous slots and unknown players", async () => {
+  const { wrapper, list, refresh } = start();
+  const sky = { id: "a:sky", name: "Sky", team: 0 };
+  const one = { id: "a:1", name: HOSTILE, team: 0 };
+  const two = { ...one, id: "a:2" };
+  const unknown = { ...one, id: null };
+  const bot = { ...one, id: "a:bot", is_bot: true };
+  const matches = [
+    readable(1, { winner: 0, players: [sky, one, bot, unknown] }),
+    readable(2, { winner: 1, players: [sky, two] }),
+    readable(3, { winner: 0, players: [sky, one, { ...one, team: 1 }, two, { ...two, team: null }] }),
+    readable(4, { winner: 0, players: [sky, one, { ...sky, team: 1 }] }),
+  ];
+  await list(matches);
+  await wrapper.get('[aria-label="Viewing as"]').setValue(sky.id);
+  expect(wrapper.findAll(".leaders bdi").map((name) => name.text())).toEqual([
+    `${HOSTILE} (1)`, `${HOSTILE} (2)`,
+  ]);
+  expect(wrapper.find("img").exists()).toBe(false);
+  await wrapper.findAll(".leaders button")[1]!.trigger("click");
+  expect(wrapper.findAll(".replay")).toHaveLength(1);
+  expect(wrapper.get(".replay").attributes("title")).toBe("2.replay");
+  await refresh.trigger("click");
+  await list([matches[1]!]);
+  expect(wrapper.get(".chips bdi").text()).toBe(HOSTILE);
+  expect(wrapper.get(".replay").attributes("title")).toBe("2.replay");
+  await wrapper.get(".chips button:last-child").trigger("click");
+  expect(wrapper.find(".chips").exists()).toBe(false);
+});
+
 test("remembers the chosen viewer across restarts and keeps it visible if absent in another folder", async () => {
   const first = start();
   await first.list([

@@ -14,6 +14,8 @@ If a custom folder is unavailable, reconnect the drive and select **Retry**, or 
 
 Search by map, date, mode, replay name or player. When recorded, the list also shows team size, estimated length and forfeits. Use **Viewing as** to choose a player (or **Replay saver**) to see wins, losses and session records from that perspective, then try `2v2 win` or `forfeit` to narrow the list.
 
+Choose a specific player and open **Teammate records** to see wins and losses together within the current search and filters. Select a teammate to show just the games counted, not games against them or games with an unknown result. The filter stays on across Sessions, Table and playback. Remove it with the **With** button or change players.
+
 Select a replay to see its details, then choose **Play replay**. Double-click or press Enter to play directly. You can also open any `.replay` file with **Open replay...** or by dragging it onto the window. Press `V` or the **3D** button to switch between 2D and 3D, the space bar to pause, and the arrow keys to go back or forward 5 seconds. Hold the pointer over a control to see its key.
 
 During playback, **Hide list**, or `Ctrl+B` (`Cmd+B` on macOS), gives the match the whole width. Press `Esc` or choose **Library** to return to browsing. The app remembers the window size and position and whether the playback list is hidden.

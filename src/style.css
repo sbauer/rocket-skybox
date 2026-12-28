@@ -86,10 +86,25 @@ h1 small { background: var(--hover); padding: 3px 8px; font-weight: 650; letter-
 .switch { padding: 3px; background: var(--hover); border-radius: 9px; gap: 0 }
 .switch button { min-height: 29px; padding: 5px 10px; border: none; color: var(--quiet); background: transparent; border-radius: 6px }
 .switch button[aria-pressed="true"] { background: var(--panel); color: var(--ink); box-shadow: 0 1px 3px #081b3726 }
-.perspective, .perspective label, .tally { display: flex; align-items: center; gap: 8px }
+.perspective, .perspective label, .leaders, .tally { display: flex; align-items: center; gap: 8px }
 .perspective { padding: 0 var(--pad) 12px; color: var(--quiet); font-size: 13px; flex-wrap: wrap }
-.perspective select { color: var(--ink); max-width: clamp(140px, 24vw, 240px) }
+.perspective select, .perspective button { color: var(--ink) }
+.perspective select { max-width: clamp(140px, 24vw, 240px) }
 .perspective .hint { font-size: 12px }
+.leaders { margin-left: auto; min-width: 0; flex: 1; justify-content: end }
+.leaders button:not(:hover) { background: var(--bg); border-color: transparent }
+.leaders bdi { max-width: 90px; overflow: hidden; text-overflow: ellipsis }
+@container (max-width: 930px) { .leaders button:nth-child(3) { display: none } }
+@container (max-width: 770px) { .leaders { display: none } }
+.records button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px 76px;
+  width: 100%;
+  margin-top: 8px;
+  padding: 12px;
+  text-align: right;
+}
+.records bdi { text-align: left; white-space: normal }
 .tally { gap: 10px }
 .record { font-size: 12px; font-weight: 650; color: var(--quiet) }
 .chips { padding: 0 var(--pad) 10px; flex-wrap: wrap; max-height: 88px; overflow: auto }
@@ -148,8 +163,8 @@ li { position: relative; min-width: 0 }
   justify-self: start;
   max-width: 100%;
 }
-.fields .win { color: var(--win) }
-.fields .loss, .error { color: var(--loss) }
+.fields .win, .leaders .win, .records .win { color: var(--win) }
+.fields .loss, .leaders .loss, .records .loss, .error { color: var(--loss) }
 .fields .win, .fields .loss { background: color-mix(in srgb, currentColor 11%, transparent) }
 .score { font-weight: 650 }
 .score small { display: inline-block; font-size: 10px; margin-right: 4px }
@@ -208,7 +223,7 @@ li { position: relative; min-width: 0 }
 }
 aside, dialog { overflow: auto; overflow-wrap: anywhere; padding: 20px var(--pad) }
 aside { width: clamp(328px, 29vw, 428px); border-left: 1px solid var(--line) }
-aside .close { float: right; padding: 5px; border: 0 }
+aside .close, dialog .close { float: right; padding: 5px; border: 0 }
 aside p, dialog p { color: var(--quiet); margin: 8px 0; font-size: 13px }
 aside .primary { width: 100% }
 aside section, aside .saved-by, dialog h3 { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px }

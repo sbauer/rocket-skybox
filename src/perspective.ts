@@ -110,6 +110,52 @@ export function perspective(row: Row, viewer: string): MatchPerspective {
   return { side, outcome, label };
 }
 
+interface TeammateRecord {
+  id: string;
+  label: string;
+  wins: number;
+  losses: number;
+  matches: Row[];
+}
+
+/** Count the same filtered rows that opening a record will show. */
+export function teammateRecords(
+  rows: Row[],
+  viewer: string,
+  players: ViewerOption[],
+  views: ReadonlyMap<string, MatchPerspective>,
+): TeammateRecord[] {
+  if (!viewer || viewer === SAVER_VIEWER) return [];
+  const totals = new Map<string, TeammateRecord>();
+  for (const row of rows) {
+    const view = views.get(row.key);
+    if (!view?.outcome || view.side === null) continue;
+    // A repeated ID is only a teammate if every slot agrees on the side.
+    const excluded = new Set<string>([viewer]);
+    for (const player of row.players) {
+      if (!player.bot && player.id && player.team !== view.side) excluded.add(player.id);
+    }
+    for (const { id, bot } of row.players) {
+      if (bot || !id || excluded.has(id)) continue;
+      excluded.add(id);
+      let record = totals.get(id);
+      if (!record) {
+        record = { id, label: "", wins: 0, losses: 0, matches: [] };
+        totals.set(id, record);
+      }
+      record.matches.push(row);
+      if (view.outcome === "win") record.wins++;
+      else record.losses++;
+    }
+  }
+  // Keep the viewer menu's disambiguation even if a filter hides a namesake.
+  for (const player of players) {
+    const record = totals.get(player.id);
+    if (record) record.label = player.label;
+  }
+  return [...totals.values()].sort((a, b) => b.matches.length - a.matches.length);
+}
+
 /** Session win/loss tally for the chosen perspective, or empty when none are decided. */
 export function sessionSummary(
   group: Row[],
