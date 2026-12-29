@@ -1916,3 +1916,33 @@ test("tag editor places existing tags above the input, omits attached tags from 
   expect(wrapper.find(".edits .tags").exists()).toBe(false);
   expect(document.activeElement).toBe(input.element);
 });
+
+test("filter bar reserves a fixed slot above the replay list when applying and clearing filters", async () => {
+  const { wrapper, list } = start();
+  await list([
+    readable(1, { team_size: 3, match_type: "Online" }),
+    readable(2, { team_size: 2, match_type: "Private" }),
+  ]);
+  await wrapper.get(".switch button:last-child").trigger("click");
+
+  // Unfiltered: filter bar is mounted with empty label; no active chips.
+  expect(wrapper.find(".filter-bar").exists()).toBe(true);
+  expect(wrapper.get(".filter-empty").text()).toBe("No filters active");
+  expect(wrapper.find(".chips").exists()).toBe(false);
+
+  // Applying a filter swaps in chips inside the same fixed filter bar.
+  await wrapper.get(".filter").trigger("click");
+  await wrapper.findAll("[aria-labelledby=filters-title] select")[1]!.setValue("3v3");
+  await wrapper.get("[aria-labelledby=filters-title] .primary").trigger("click");
+  expect(wrapper.find(".filter-bar").exists()).toBe(true);
+  expect(wrapper.find(".filter-empty").exists()).toBe(false);
+  expect(wrapper.get(".chips").text()).toContain("3v3");
+  expect(wrapper.findAll(".replay")).toHaveLength(1);
+
+  // Clearing via the chip restores the empty state while keeping the filter bar in place.
+  await wrapper.get(".chips button").trigger("click");
+  expect(wrapper.find(".filter-bar").exists()).toBe(true);
+  expect(wrapper.get(".filter-empty").text()).toBe("No filters active");
+  expect(wrapper.find(".chips").exists()).toBe(false);
+  expect(wrapper.findAll(".replay")).toHaveLength(2);
+});

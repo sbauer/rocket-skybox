@@ -106,6 +106,7 @@ const tags = computed(() => {
 });
 const active = computed(() =>
   [mode.value, size.value, result.value, favorites.value, tag.value].filter(Boolean));
+const hasFilters = computed(() => Boolean(active.value.length || query.value || teammate.value));
 
 // The selected replay is found by its stars and notes from before they are edited.
 // Otherwise it could disappear while someone is typing.
@@ -729,17 +730,20 @@ function followClick(event: MouseEvent) {
           </div>
         </template>
       </div>
-      <div v-if="active.length || query || teammate" class="chips">
-        <button v-if="teammate" ref="teammateChip" tabindex="0" :title="teammateLabel"
-          :aria-label="`Remove filter: decided games with ${teammateLabel}`" @click="showRecord('')">
-          With <bdi>{{ teammateLabel }}</bdi> · decided games <Icon name="close" />
-        </button>
-        <button v-if="favorites" tabindex="0" @click="favorites = false">Favorites<Icon name="close" /></button>
-        <button v-if="tag" tabindex="0" @click="tag = ''">Tag: <bdi>{{ tag }}</bdi><Icon name="close" /></button>
-        <button v-if="mode" tabindex="0" @click="mode = ''"><bdi>{{ mode }}</bdi><Icon name="close" /></button>
-        <button v-if="size" tabindex="0" @click="size = ''">{{ size }}<Icon name="close" /></button>
-        <button v-if="result" tabindex="0" @click="result = ''">Result: {{ result }}<Icon name="close" /></button>
-        <button tabindex="0" @click="clear">Clear all</button>
+      <div v-if="rows.length && (!playing || hasFilters)" class="filter-bar">
+        <div v-if="hasFilters" class="chips">
+          <button v-if="teammate" ref="teammateChip" tabindex="0" :title="teammateLabel"
+            :aria-label="`Remove filter: decided games with ${teammateLabel}`" @click="showRecord('')">
+            With <bdi>{{ teammateLabel }}</bdi> · decided games <Icon name="close" />
+          </button>
+          <button v-if="favorites" tabindex="0" @click="favorites = false">Favorites<Icon name="close" /></button>
+          <button v-if="tag" tabindex="0" @click="tag = ''">Tag: <bdi>{{ tag }}</bdi><Icon name="close" /></button>
+          <button v-if="mode" tabindex="0" @click="mode = ''"><bdi>{{ mode }}</bdi><Icon name="close" /></button>
+          <button v-if="size" tabindex="0" @click="size = ''">{{ size }}<Icon name="close" /></button>
+          <button v-if="result" tabindex="0" @click="result = ''">Result: {{ result }}<Icon name="close" /></button>
+          <button tabindex="0" @click="clear">Clear all</button>
+        </div>
+        <span v-else class="filter-empty">No filters active</span>
       </div>
       <div v-if="movedTo" class="notice moved" role="status">
         <p>File moved to <bdi>{{ movedTo }}</bdi></p>
