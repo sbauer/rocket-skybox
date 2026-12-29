@@ -1867,3 +1867,52 @@ test("500 replays sort cleanly in Table by Length, Replay and Played", async () 
   await sortButtons[0]!.trigger("click");
   expect(wrapper.findAll(".replay")[0]!.attributes("title")).toBe("1.replay");
 });
+
+test("tag editor places existing tags above the input, omits attached tags from suggestions, and keeps keyboard focus on removal", async () => {
+  const states: Record<string, SavedEdits> = {
+    "r:1": saved({ tags: ["cool", "nice"] }),
+    "r:2": saved({ tags: ["ranked", "scrim", "Cool"] }),
+  };
+  const { wrapper, list } = start({}, {
+    list: () => states,
+    edit: ({ recording, change }) => {
+      const state = states[recording] ?? saved();
+      if ("addTag" in change) state.tags = [...state.tags, change.addTag];
+      else if ("removeTag" in change) state.tags = state.tags.filter((t) => t !== change.removeTag);
+      states[recording] = { ...state };
+      return states[recording];
+    },
+  });
+  await list([known(1), known(2)]);
+  await flushPromises();
+
+  await wrapper.findAll(".replay")[0]!.trigger("click");
+  await wrapper.get(".organize button").trigger("click");
+
+  const input = wrapper.get<HTMLInputElement>(".edits input[list]");
+  const tagsList = wrapper.get(".edits ul.tags");
+  const label = wrapper.get(`.edits label[for="${input.attributes("id")}"]`);
+  expect(label.text()).toBe("Tags");
+  // Existing tags sit above the tag input so native autocomplete drops below them.
+  expect(tagsList.element.compareDocumentPosition(input.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+  // Already-attached tags ("cool", "nice", including case variants) are excluded from suggestions.
+  const options = () => wrapper.findAll("#known-tags option").map((o) => o.attributes("value"));
+  expect(options()).toEqual(["ranked", "scrim"]);
+
+  // Focusing the empty tag input does not block removing an existing tag in one click.
+  input.element.focus();
+  const removeCool = wrapper.get('.edits .tags button[aria-label="Remove tag cool"]');
+  await removeCool.trigger("click");
+  await flushPromises();
+  expect(wrapper.findAll(".edits .tags li").map((li) => li.text())).toEqual(["nice"]);
+  expect(options()).toEqual(["Cool", "ranked", "scrim"]);
+
+  // Keyboard removal moves focus cleanly to the tag input when the last tag is removed.
+  const removeNice = wrapper.get<HTMLButtonElement>('.edits .tags button[aria-label="Remove tag nice"]');
+  removeNice.element.focus();
+  await removeNice.trigger("click");
+  await flushPromises();
+  expect(wrapper.find(".edits .tags").exists()).toBe(false);
+  expect(document.activeElement).toBe(input.element);
+});

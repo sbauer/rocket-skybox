@@ -330,6 +330,10 @@ aside .primary { width: 100%; font-size: 14px }
 .file-dialog label { grid-template-columns: auto 1fr; gap: 8px }
 .edits h3 { display: flex; justify-content: space-between; align-items: baseline }
 .edits label { display: grid; gap: 4px; margin-top: 10px; color: var(--quiet); font-size: 12px }
+.edits .field { display: grid; gap: 6px; margin-top: 10px }
+.edits .field label { margin-top: 0 }
+.edits .field .tags { margin-top: 0 }
+.edits input[list] { scroll-margin-bottom: 140px }
 .edits input, .edits textarea { width: 100%; color: var(--ink); background: var(--bg); font-size: 14px }
 .edits textarea { resize: vertical; min-height: 64px }
 .edits .error { color: var(--loss) }

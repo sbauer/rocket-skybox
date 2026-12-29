@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef } from "vue";
 import Icon from "./Icon.vue";
 import { sameTag, type Edits } from "./edits";
 import { LIMITS } from "./recordings";
@@ -18,12 +18,27 @@ const view = computed(() => edits.view(recording));
 const locked = computed(() => view.value.state !== "ready");
 const newTag = ref("");
 const full = computed(() => view.value.tags.length >= LIMITS.tags);
+const tagsId = useId();
+const tagInput = useTemplateRef<HTMLInputElement>("tagInput");
+const tagsList = useTemplateRef<HTMLUListElement>("tagsList");
+const suggestions = computed(() =>
+  known.filter((tag) => !view.value.tags.some((other) => sameTag(other, tag))),
+);
 
 function addTag() {
   // As the app does it.
   const tag = newTag.value.trim().replace(/\s+/g, " ");
   newTag.value = "";
   if (tag && !view.value.tags.some((other) => sameTag(other, tag))) edits.edit(recording, { addTag: tag });
+}
+
+async function removeTag(tag: string, index: number) {
+  const fromButton = document.activeElement?.closest(".tags button");
+  edits.edit(recording, { removeTag: tag });
+  if (!fromButton) return;
+  await nextTick();
+  const buttons = tagsList.value?.querySelectorAll<HTMLButtonElement>("button");
+  (buttons?.[Math.min(index, buttons.length - 1)] ?? tagInput.value)?.focus();
 }
 
 function typeTag(event: Event) {
@@ -59,22 +74,24 @@ onBeforeUnmount(addTag);
         <input :value="view.name" :placeholder="name" :readonly="locked" :maxlength="LIMITS.name" dir="auto"
           autocomplete="off" @input="edits.edit(recording, { name: ($event.target as HTMLInputElement).value })" />
       </label>
-      <label>Tags
-        <input :value="newTag" :readonly="locked || full" :maxlength="LIMITS.tag" dir="auto" list="known-tags"
+      <div class="field">
+        <label :for="tagsId">Tags</label>
+        <ul v-if="view.tags.length" ref="tagsList" class="tags" aria-label="Tags">
+          <li v-for="(tag, index) in view.tags" :key="tag">
+            <bdi>{{ tag }}</bdi>
+            <button type="button" tabindex="0" :aria-label="`Remove tag ${tag}`" @click="removeTag(tag, index)">
+              <Icon name="close" />
+            </button>
+          </li>
+        </ul>
+        <input :id="tagsId" ref="tagInput" :value="newTag" :readonly="locked || full" :maxlength="LIMITS.tag"
+          dir="auto" list="known-tags"
           :placeholder="full ? `Up to ${LIMITS.tags} tags` : 'Add a tag, then press Enter'" autocomplete="off"
           @input="typeTag" @keydown.enter.prevent="$event.isComposing || addTag()" @blur="addTag" />
-      </label>
+      </div>
       <datalist id="known-tags">
-        <option v-for="tag in known" :key="tag" :value="tag"></option>
+        <option v-for="tag in suggestions" :key="tag" :value="tag"></option>
       </datalist>
-      <ul v-if="view.tags.length" class="tags" aria-label="Tags">
-        <li v-for="tag in view.tags" :key="tag">
-          <bdi>{{ tag }}</bdi>
-          <button tabindex="0" :aria-label="`Remove tag ${tag}`" @click="edits.edit(recording, { removeTag: tag })">
-            <Icon name="close" />
-          </button>
-        </li>
-      </ul>
       <label>Note
         <textarea :value="view.note" :readonly="locked" :maxlength="LIMITS.note" rows="3" dir="auto"
           @input="edits.edit(recording, { note: ($event.target as HTMLTextAreaElement).value })"></textarea>

@@ -31,7 +31,9 @@ const editButton = useTemplateRef<HTMLButtonElement>("editButton");
 async function edit(field: "name" | "tags") {
   editing.value = true;
   await nextTick();
-  editor.value?.querySelector<HTMLInputElement>(field === "tags" ? "input[list]" : "input")?.focus();
+  const target = editor.value?.querySelector<HTMLInputElement>(field === "tags" ? "input[list]" : "input");
+  target?.focus();
+  target?.scrollIntoView?.({ block: "nearest" });
 }
 
 async function done() {
