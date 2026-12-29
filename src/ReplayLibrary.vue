@@ -216,6 +216,7 @@ const visible = computed(() => {
 });
 const ordered = computed(() => visible.value.flatMap((group) => group.rows));
 const details = computed(() => found.value.find((row) => row.key === selected.value));
+const TEAMMATE_SCOPE = "Decided games played on the same team in this view, regardless of who saved the replay";
 const sideTag = computed(() =>
   !viewer.value ? "" : viewer.value === SAVER_VIEWER ? " · Saver" : " · You",
 );
@@ -717,11 +718,14 @@ function followClick(event: MouseEvent) {
         <span v-if="!viewer" id="viewer-hint" class="hint">Choose a player to see results and teammate records.</span>
         <span v-else-if="viewer === SAVER_VIEWER" id="viewer-hint" class="hint">Showing the result for who saved each replay.</span>
         <template v-else>
-          <button ref="recordsButton" tabindex="0" aria-haspopup="dialog"
+          <button ref="recordsButton" tabindex="0" aria-haspopup="dialog" :title="TEAMMATE_SCOPE"
             @click="recordsOpen = true; recordsDialog?.showModal()">Teammate records</button>
-          <div v-if="!teammate" class="leaders" role="group" aria-label="Teammate records for these results">
+          <div v-if="!teammate && records.length" class="leaders" role="group"
+            aria-label="Same-team decided games in this view">
+            <span class="leaders-label" :title="TEAMMATE_SCOPE">Same team</span>
             <button v-for="record in records.slice(0, 3)" :key="record.id" tabindex="0"
-              :title="record.label" :aria-label="`Games with ${record.label}: ${record.wins} won, ${record.losses} lost`"
+              :title="`${record.label}: ${record.wins}W ${record.losses}L on the same team (decided games in this view, any saver). Click to filter.`"
+              :aria-label="`Same-team decided games with ${record.label}: ${record.wins} won, ${record.losses} lost. Filter list.`"
               @click="showRecord(record.id)">
               <bdi>{{ record.label }}</bdi>
               <span class="win">{{ record.wins }}W</span><span class="loss">{{ record.losses }}L</span>
@@ -972,7 +976,7 @@ function followClick(event: MouseEvent) {
     <div v-if="recordsOpen" class="records">
       <p>Viewing as <strong><bdi>{{ viewerLabel || missingViewer }}</bdi></strong> ·
         {{ filtered.length }} {{ filtered.length === 1 ? "replay" : "replays" }} before teammate filtering</p>
-      <p>Choose a teammate to see only the wins and losses you shared.</p>
+      <p>Decided games played on the same team in this view, regardless of who saved the replay. Choose a teammate to filter the list.</p>
       <button v-for="record in records" :key="record.id" tabindex="0" @click="showRecord(record.id)">
         <bdi>{{ record.label }}</bdi>
         <span class="win">{{ record.wins }} {{ record.wins === 1 ? "win" : "wins" }}</span>
