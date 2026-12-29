@@ -571,3 +571,52 @@ test("the app waits for the window before it closes", async () => {
     event: "tauri://close-requested", target: { kind: "Window", label: "main" },
   }));
 });
+
+test("keeps the match frame hidden until loaded and painted, including when switching replays", async () => {
+  vi.useFakeTimers();
+  try {
+    const { wrapper, row, open } = await start();
+    const first = await open(row);
+    expect(wrapper.get("main [role=status]").text()).toBe("Loading <b>Final</b>");
+
+    await first.finish(null);
+    const frame1 = wrapper.get("iframe");
+    // Before load + paint, the frame stays hidden and the visual loading text stays in place.
+    expect(frame1.classes()).toContain("loading");
+    expect(wrapper.get("main .message[aria-hidden=true]").text()).toBe("Loading <b>Final</b>");
+    expect(document.activeElement).toBe(frame1.element);
+
+    // Load fires -> wait two animation frames before revealing.
+    await frame1.trigger("load");
+    expect(frame1.classes()).toContain("loading");
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPromises();
+    expect(frame1.classes()).not.toContain("loading");
+    expect(wrapper.find("main .message").exists()).toBe(false);
+
+    // Cancelling the picker keeps the ready frame visible without hiding it.
+    await (await open()).finish(null);
+    expect(wrapper.get("iframe").classes()).not.toContain("loading");
+
+    // Switching to another replay hides the new frame until its own load + paint finish.
+    const second = await open();
+    second.loading("next.replay");
+    await flushPromises();
+    expect(wrapper.find("iframe").exists()).toBe(false);
+    await second.finish("next.replay");
+    const frame2 = wrapper.get("iframe");
+    expect(frame2.classes()).toContain("loading");
+    expect(wrapper.get("main .message[aria-hidden=true]").text()).toBe("Loading next.replay");
+
+    // Toggling the sidebar while loading preserves focus and shortcuts.
+    await pressShortcut();
+    expect(wrapper.get(".library").isVisible()).toBe(false);
+    await frame2.trigger("load");
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPromises();
+    expect(frame2.classes()).not.toContain("loading");
+    expect(wrapper.find("main .message").exists()).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});

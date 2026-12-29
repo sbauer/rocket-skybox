@@ -22,12 +22,21 @@ const current = computed(() => view.value.key);
 const playing = computed(() => view.value.state !== "start");
 // Only one replay can be opened at a time, because there is only one match page.
 const opening = ref(false);
+const frameReady = ref(false);
 const button = useTemplateRef("button");
 const listButton = useTemplateRef("listButton");
 const library = useTemplateRef("library");
 const frame = useTemplateRef("frame");
 let matches = 0;
 let mounted = true;
+let revealFrame: number | undefined;
+
+function cancelReveal() {
+  if (revealFrame !== undefined) {
+    cancelAnimationFrame(revealFrame);
+    revealFrame = undefined;
+  }
+}
 
 // A native drop can start or replace a match while a modal owns keyboard focus.
 watch(view, () => library.value?.closeDialogs());
@@ -47,6 +56,7 @@ onMounted(() => {
 onUnmounted(() => {
   removeEventListener("message", onMessage);
   removeEventListener("keydown", onKey);
+  cancelReveal();
   mounted = false;
 });
 onMounted(() =>
@@ -91,6 +101,8 @@ function onKey(event: KeyboardEvent) {
 
 async function back() {
   if (opening.value) return;
+  cancelReveal();
+  frameReady.value = false;
   view.value = { state: "start", key: null };
   await nextTick();
   library.value?.restoreFocus();
@@ -118,7 +130,11 @@ async function openFile(command: "open_replay" | "open_dropped_replay") {
   let done = false;
   const loading = new Channel<string>((name) => {
     // The result can overtake this message.
-    if (!done) view.value = { state: "loading", key: null, name };
+    if (!done) {
+      cancelReveal();
+      frameReady.value = false;
+      view.value = { state: "loading", key: null, name };
+    }
   });
   opening.value = true;
   try {
@@ -126,6 +142,8 @@ async function openFile(command: "open_replay" | "open_dropped_replay") {
     const name = await invoke<string | null>(command, { loading });
     if (name !== null) showMatch(name, null);
   } catch (error) {
+    cancelReveal();
+    frameReady.value = false;
     view.value = { state: "failed", key: null, message: String(error) };
   }
   done = true;
@@ -139,11 +157,15 @@ async function openFile(command: "open_replay" | "open_dropped_replay") {
 async function openListed({ key, path, name, title }: Row) {
   if (opening.value) return;
   opening.value = true;
+  cancelReveal();
+  frameReady.value = false;
   view.value = { state: "loading", key, name: name ?? title };
   try {
     await openListedReplay(path);
     showMatch(name ?? title, key);
   } catch (error) {
+    cancelReveal();
+    frameReady.value = false;
     view.value = { state: "failed", key, message: String(error) };
   }
   opening.value = false;
@@ -153,10 +175,27 @@ async function openListed({ key, path, name, title }: Row) {
 }
 
 function showMatch(name: string, key: string | null) {
+  cancelReveal();
+  frameReady.value = false;
   matches += 1;
   // The app ignores the number, but a new address always loads the new page.
   const url = convertFileSrc(String(matches), "match");
   view.value = { state: "match", key, name, url };
+}
+
+function onFrameLoad(url: string) {
+  focusMatch();
+  cancelReveal();
+  // Wait for the match page's ResizeObserver and first animation frame to commit before
+  // revealing the frame, avoiding a white or blank flash between loading and playback.
+  revealFrame = requestAnimationFrame(() => {
+    revealFrame = requestAnimationFrame(() => {
+      revealFrame = undefined;
+      if (mounted && view.value.state === "match" && view.value.url === url) {
+        frameReady.value = true;
+      }
+    });
+  });
 }
 
 /** The keys of the match only work while it has the focus. */
@@ -199,12 +238,16 @@ function focusMatch() {
         v-if="view.state === 'match'"
         :key="view.url"
         ref="frame"
+        :class="{ loading: !frameReady }"
         :src="view.url"
         :title="`Match ${view.name}`"
         sandbox="allow-scripts"
-        @load="focusMatch"
+        @load="onFrameLoad(view.url)"
       ></iframe>
-      <p v-else-if="view.state === 'loading'" class="message" role="status">
+      <p v-if="view.state === 'loading'" class="message" role="status">
+        Loading {{ view.name }}
+      </p>
+      <p v-else-if="view.state === 'match' && !frameReady" class="message" aria-hidden="true">
         Loading {{ view.name }}
       </p>
       <div v-else-if="view.state === 'failed'" class="message" role="alert">
@@ -237,12 +280,24 @@ main {
   min-width: 0;
   min-height: 0;
   grid-template-rows: minmax(0, 1fr);
+  background: var(--panel);
+}
+
+main > * {
+  grid-area: 1 / 1;
 }
 
 iframe {
   width: 100%;
   height: 100%;
   border: 0;
+  color-scheme: light dark;
+  background: var(--panel);
+}
+
+iframe.loading {
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* Error messages can be very long. They scroll, and don't cover the button. */
