@@ -1916,3 +1916,69 @@ test("tag editor places existing tags above the input, omits attached tags from 
   expect(wrapper.find(".edits .tags").exists()).toBe(false);
   expect(document.activeElement).toBe(input.element);
 });
+
+test("Escape closes the details pane in Sessions and Table, restores row focus, respects dialogs, and flushes pending tag edits", async () => {
+  const edits: Saving[] = [];
+  let state = saved();
+  const { wrapper, list } = start({}, {
+    list: () => ({ "r:1": state }),
+    edit: (saving) => {
+      edits.push(saving);
+      if ("addTag" in saving.change) state = { ...state, tags: [...state.tags, saving.change.addTag] };
+      return state;
+    },
+  });
+  await list([known(1), known(2)]);
+  await flushPromises();
+
+  async function pressEscape(target: EventTarget = window, init: KeyboardEventInit = {}) {
+    const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...init });
+    target.dispatchEvent(event);
+    await flushPromises();
+    return event;
+  }
+
+  for (const layout of ["Sessions", "Table"] as const) {
+    await wrapper.findAll(".switch button").find((b) => b.text() === layout)!.trigger("click");
+    const first = wrapper.findAll<HTMLButtonElement>(".replay")[0]!;
+    await first.trigger("click");
+    expect(wrapper.find("aside").exists()).toBe(true);
+
+    // Modifiers, repeat, and IME composition do not dismiss details.
+    for (const init of [{ altKey: true }, { ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { repeat: true }, { isComposing: true }]) {
+      await pressEscape(window, init);
+      expect(wrapper.find("aside").exists()).toBe(true);
+    }
+
+    // With a modal dialog open, Escape does not close the details pane.
+    await wrapper.get(".filter").trigger("click");
+    expect(wrapper.get<HTMLDialogElement>("[aria-labelledby=filters-title]").element.open).toBe(true);
+    await pressEscape();
+    expect(wrapper.find("aside").exists()).toBe(true);
+    wrapper.get<HTMLDialogElement>("[aria-labelledby=filters-title]").element.close();
+
+    // Plain Escape closes details and restores focus to the previously selected row.
+    const closed = await pressEscape();
+    expect(closed.defaultPrevented).toBe(true);
+    expect(wrapper.find("aside").exists()).toBe(false);
+    expect(document.activeElement).toBe(first.element);
+  }
+
+  // Escape inside an active tag draft flushes and saves the tag before closing details.
+  const first = wrapper.findAll<HTMLButtonElement>(".replay")[0]!;
+  await first.trigger("click");
+  await wrapper.get(".organize button").trigger("click");
+  const tagInput = wrapper.get<HTMLInputElement>(".edits input[list]");
+  tagInput.element.focus();
+  await tagInput.setValue("clutch");
+  await pressEscape(tagInput.element);
+  expect(wrapper.find("aside").exists()).toBe(false);
+  expect(edits).toEqual([{ recording: "r:1", change: { addTag: "clutch" } }]);
+  expect(document.activeElement).toBe(first.element);
+
+  // Escape during playback is left to App.vue and does not clear selection here.
+  await first.trigger("click");
+  await wrapper.setProps({ playing: true, current: "1 /d/1.replay" });
+  const duringPlayback = await pressEscape();
+  expect(duringPlayback.defaultPrevented).toBe(false);
+});
