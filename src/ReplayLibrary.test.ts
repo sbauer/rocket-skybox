@@ -1941,3 +1941,40 @@ test("perspective bar clarifies that teammate records count same-team decided ga
   await wrapper.get("input").setValue("nomatch");
   expect(wrapper.find(".leaders").exists()).toBe(false);
 });
+
+test("filter bar reserves a fixed slot above the replay list when applying and clearing filters", async () => {
+  const { wrapper, list } = start();
+  await list([
+    readable(1, { team_size: 3, match_type: "Online" }),
+    readable(2, { team_size: 2, match_type: "Private" }),
+  ]);
+  await wrapper.get(".switch button:last-child").trigger("click");
+
+  // Unfiltered: filter bar is mounted with a fixed height and empty label; no active chips.
+  const bar = wrapper.get(".filter-bar").element;
+  expect(getComputedStyle(bar).height).toBe("36px");
+  expect(wrapper.get(".filter-empty").text()).toBe("No filters active");
+  expect(wrapper.find(".chips").exists()).toBe(false);
+
+  // Applying a filter swaps in non-wrapping chips inside the same fixed filter bar element.
+  await wrapper.get(".filter").trigger("click");
+  await wrapper.findAll("[aria-labelledby=filters-title] select")[1]!.setValue("3v3");
+  await wrapper.get("[aria-labelledby=filters-title] .primary").trigger("click");
+  expect(wrapper.get(".filter-bar").element).toBe(bar);
+  expect(getComputedStyle(bar).height).toBe("36px");
+  expect(wrapper.find(".filter-empty").exists()).toBe(false);
+  const chips = wrapper.get(".chips");
+  expect(chips.text()).toContain("3v3");
+  expect(getComputedStyle(chips.element).flexWrap).toBe("nowrap");
+  expect(getComputedStyle(chips.element).overflowX).toBe("auto");
+  expect(getComputedStyle(wrapper.get(".chips button").element).flexShrink).toBe("0");
+  expect(wrapper.findAll(".replay")).toHaveLength(1);
+
+  // Clearing via the chip restores the empty state while reusing the same filter bar element.
+  await wrapper.get(".chips button").trigger("click");
+  expect(wrapper.get(".filter-bar").element).toBe(bar);
+  expect(getComputedStyle(bar).height).toBe("36px");
+  expect(wrapper.get(".filter-empty").text()).toBe("No filters active");
+  expect(wrapper.find(".chips").exists()).toBe(false);
+  expect(wrapper.findAll(".replay")).toHaveLength(2);
+});

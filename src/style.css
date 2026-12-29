@@ -84,6 +84,7 @@ kbd { padding: 0 6px; font: 12px/19px system-ui; border-radius: 4px; border: 1px
 .library { min-width: 0; flex: 1; container-type: inline-size }
 .toolbar { padding: 18px var(--pad); flex-wrap: wrap }
 .toolbar h1 { margin-right: auto }
+.toolbar .filter { min-width: 98px }
 h1 small { background: var(--hover); padding: 3px 8px; font-weight: 650; letter-spacing: 0; border-radius: 7px }
 .switch { padding: 3px; background: var(--hover); border-radius: 9px; gap: 0 }
 .switch button { min-height: 29px; padding: 5px 10px; border: none; color: var(--quiet); background: transparent; border-radius: 6px }
@@ -110,8 +111,12 @@ h1 small { background: var(--hover); padding: 3px 8px; font-weight: 650; letter-
 .records bdi { text-align: left; white-space: normal }
 .tally { gap: 10px }
 .record { font-size: 12px; font-weight: 650; color: var(--quiet) }
-.chips { padding: 0 var(--pad) 10px; flex-wrap: wrap; max-height: 88px; overflow: auto }
-.chips button { min-height: 26px; padding: 4px 8px; font-size: 12px; background: var(--current); color: var(--accent); border: none }
+.filter-bar { display: flex; align-items: center; height: 36px; padding: 0 var(--pad) 10px; min-width: 0 }
+.filter-empty { color: var(--quiet); font-size: 12px; white-space: nowrap }
+.chips { padding: 0; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; min-width: 0; max-width: 100% }
+.chips::-webkit-scrollbar { display: none }
+.chips button { flex-shrink: 0; min-height: 26px; padding: 4px 8px; font-size: 12px; background: var(--current); color: var(--accent); border: none }
+.chips bdi { max-width: 180px }
 .chips bdi, .status, .fields > span, .fields strong, .fields small {
   display: block;
   overflow: hidden;
@@ -284,14 +289,20 @@ li { position: relative; min-width: 0 }
 @container (max-width: 768px) {
   .table .fields { grid-template-columns: 18% minmax(0, 1fr) 16% minmax(124px, 20%) minmax(76px, 13%) }
   .table .roster { display: none }
-  .toolbar { padding-block: 12px }
+  .toolbar { padding-block: 12px; gap: 6px }
   .toolbar h1 { font-size: 19px }
+  .switch button, .toolbar > button, .toolbar select { padding-inline: 7px }
+  .toolbar .filter { min-width: 90px }
   .cards { grid-template-columns: repeat(2, minmax(0, 1fr)) }
 }
-@container (max-width: 615px) {
+@container (max-width: 660px) {
   .switch { margin-right: auto }
-  .switch button, .toolbar > button, .toolbar select { padding-inline: 6px }
-  .toolbar h1:has(+ .switch), .table .duration, .perspective .hint { display: none }
+  .toolbar h1:has(+ .switch) { display: none }
+}
+@container (max-width: 615px) {
+  .switch button, .toolbar > button, .toolbar select { padding-inline: 5px }
+  .toolbar .filter { min-width: 84px }
+  .table .duration, .perspective .hint { display: none }
   .table .fields { grid-template-columns: 22% minmax(0, 1fr) 18% minmax(116px, 24%); font-size: 12px }
   .cards .score { font-size: 14px }
   .cards .score .team { font-size: 10px }
