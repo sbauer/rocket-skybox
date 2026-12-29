@@ -1916,3 +1916,28 @@ test("tag editor places existing tags above the input, omits attached tags from 
   expect(wrapper.find(".edits .tags").exists()).toBe(false);
   expect(document.activeElement).toBe(input.element);
 });
+
+test("perspective bar clarifies that teammate records count same-team decided games in the current view", async () => {
+  const sky = { id: "a:sky", name: "Sky", team: 0, is_bot: false };
+  const nova = { id: "a:nova", name: "Nova", team: 0, is_bot: false };
+  const { wrapper, list } = start();
+  await list([
+    readable(1, { date: "2026-12-20 21-15-00", winner: 0, saved_by: "Nova", saved_by_team: 0, players: [sky, nova] }),
+    readable(2, { date: "2026-12-20 21-00-00", winner: 1, saved_by: "Sky", saved_by_team: 0, players: [sky, nova] }),
+  ]);
+  await wrapper.get('[aria-label="Viewing as"]').setValue(sky.id);
+
+  const recordsBtn = wrapper.get('.perspective [aria-haspopup="dialog"]');
+  expect(recordsBtn.attributes("title")).toContain("same team");
+  expect(recordsBtn.attributes("title")).toContain("who saved");
+  expect(wrapper.get(".leaders-label").text()).toBe("Same team");
+
+  const pill = wrapper.get(".leaders button");
+  expect(pill.attributes("title")).toContain("1W 1L on the same team");
+  expect(pill.attributes("title")).toContain("Click to filter");
+  expect(pill.attributes("aria-label")).toContain("Same-team decided games with Nova: 1 won, 1 lost");
+
+  // Filtering out all games with teammates hides the empty quick-pills group.
+  await wrapper.get("input").setValue("nomatch");
+  expect(wrapper.find(".leaders").exists()).toBe(false);
+});
