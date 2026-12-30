@@ -407,6 +407,21 @@ function restoreFocus() {
   row?.scrollIntoView({ block: "nearest" });
 }
 
+function closeDetails() {
+  leaveInput();
+  const row = list.value?.querySelector<HTMLButtonElement>('[aria-current="true"]');
+  selected.value = null;
+  (row ?? input.value)?.focus();
+  row?.scrollIntoView({ block: "nearest" });
+}
+
+function hasOpenDialog(): boolean {
+  return Boolean(
+    settings.value?.open || filters.value?.open || recordsDialog.value?.open ||
+    unsaved.value?.open || fileDialog.value?.open || document.querySelector("dialog[open]"),
+  );
+}
+
 function closeDialogs() {
   if (!moving.value) fileDialog.value?.close();
   settings.value?.close();
@@ -464,8 +479,17 @@ function moveFocus(event: KeyboardEvent) {
 }
 
 function shortcut(event: KeyboardEvent) {
+  if (event.key === "Escape") {
+    if (event.repeat || event.defaultPrevented || event.isComposing ||
+        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+        playing || hidden || !details.value || hasOpenDialog()) return;
+    if (event.target === input.value && query.value) return;
+    event.preventDefault();
+    closeDetails();
+    return;
+  }
   if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || hidden ||
-      settings.value?.open || filters.value?.open || recordsDialog.value?.open || unsaved.value?.open || fileDialog.value?.open ||
+      hasOpenDialog() ||
       (event.target as HTMLElement).matches?.("input, textarea")) return;
   event.preventDefault();
   input.value?.focus();
@@ -910,7 +934,7 @@ function followClick(event: MouseEvent) {
     </section>
     <ReplayDetails v-if="details && !playing" :key="details.key" :row="details" :view="rowView(details)"
       :viewer="viewer" :side-tag="sideTag" :busy="busy" :edits="edits" :known="tags" :star-label="starLabel(details)"
-      @favorite="toggleStar(details)" @play="select(details, true)" @close="selected = null; restoreFocus()">
+      @favorite="toggleStar(details)" @play="select(details, true)" @close="closeDetails">
       <section>
         <h3>File</h3>
         <p><bdi>{{ details.file }}</bdi></p>
